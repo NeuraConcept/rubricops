@@ -1,0 +1,1 @@
+"""RubricOps competition application."""
