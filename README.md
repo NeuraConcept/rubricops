@@ -4,6 +4,10 @@ RubricOps is a teacher-supervised assessment-operations agent built for the All 
 
 It demonstrates how a specialist-agent workflow can turn an ambiguous, synthetic assessment packet into a traceable teacher-review queue. It does not finalize grades or use real student data.
 
+The demo records a teacher's next step—approve evidence or request
+re-extraction—as a new audit event. That action closes the review loop without
+ever converting an automated recommendation into a finalized grade.
+
 ## Architecture
 
 ```text
