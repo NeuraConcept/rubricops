@@ -27,6 +27,18 @@ python3 -m venv .venv
 
 Open `http://127.0.0.1:8000`, then run the ambiguous packet. The interface displays the traceable decision that routes low-confidence extraction to a teacher.
 
+## Verify the live ADK path
+
+The public demo deliberately uses deterministic fixtures. To exercise the same
+orchestrator through Gemini 3.5 Flash, set `GEMINI_API_KEY` locally and run:
+
+```bash
+.venv/bin/python -c "import asyncio; from app.assessment import AssessmentPacket; from app.adk_runtime import run_synthetic_triage; print(asyncio.run(run_synthetic_triage(AssessmentPacket(question='Solve 3x + 4 = 19.', expected_answer='x = 5', student_answer='x = 5', extraction_confidence=0.98))))"
+```
+
+Use synthetic or explicitly authorized evidence only. The live path returns a
+bounded recommendation; it does not finalize a grade or alter a learner record.
+
 ## Deploy to Cloud Run
 
 ```bash

@@ -1,5 +1,6 @@
 from app.assessment import AssessmentPacket, run_assessment_job
 from app.agent import build_triage_agent
+from app.adk_runtime import prompt_for_packet
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -59,3 +60,19 @@ def test_triage_agent_is_a_bounded_google_adk_agent():
         "rubric_alignment_specialist",
     }
     assert all("teacher" in specialist.instruction.lower() for specialist in agent.sub_agents)
+
+
+def test_live_adk_prompt_is_bounded_to_the_supplied_synthetic_packet():
+    packet = AssessmentPacket(
+        question="Solve 3x + 4 = 19.",
+        expected_answer="x = 5",
+        student_answer="x = 5, because 3x = 15",
+        extraction_confidence=0.47,
+    )
+
+    prompt = prompt_for_packet(packet)
+
+    assert "Synthetic assessment packet" in prompt
+    assert "Solve 3x + 4 = 19." in prompt
+    assert "0.47" in prompt
+    assert "Never finalize a grade" in prompt
