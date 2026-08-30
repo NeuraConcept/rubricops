@@ -54,3 +54,8 @@ def test_triage_agent_is_a_bounded_google_adk_agent():
     assert agent.name == "assessment_triage"
     assert agent.model == "gemini-3.5-flash"
     assert "never finalize" in agent.instruction.lower()
+    assert {specialist.name for specialist in agent.sub_agents} == {
+        "evidence_quality_specialist",
+        "rubric_alignment_specialist",
+    }
+    assert all("teacher" in specialist.instruction.lower() for specialist in agent.sub_agents)

@@ -7,10 +7,11 @@ It demonstrates how a specialist-agent workflow can turn an ambiguous, synthetic
 ## Architecture
 
 ```text
-Synthetic packet -> intake validation -> specialist evidence checks
-                                      -> orchestration decision -> teacher approval queue
-                                              |
-                                              +-> Google ADK / Gemini 3.5 Flash boundary
+Synthetic packet -> intake validation -> evidence-quality specialist
+                                  |    -> rubric-alignment specialist
+                                  `--> ADK orchestrator -> teacher approval queue
+                                                   |
+                                                   `-> Gemini 3.5 Flash
 
 Browser -> FastAPI on Cloud Run -> deterministic demo workflow
 ```
@@ -41,4 +42,4 @@ gcloud run deploy rubricops \
 
 ## Competition disclosure
 
-This is a new standalone project. Its demo uses only synthetic assessment data. The project contains a Google ADK agent configured with Gemini 3.5 Flash; the deterministic demo lets judges reproduce the teacher-control boundary without requiring model credentials.
+This is a new standalone project. Its demo uses only synthetic assessment data. The project contains a Google ADK orchestrator with two bounded Gemini 3.5 Flash specialists; the deterministic demo lets judges reproduce the teacher-control boundary without requiring model credentials.
