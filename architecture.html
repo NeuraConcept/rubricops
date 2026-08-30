@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>RubricOps architecture</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; width: 1600px; height: 900px; background: #07131f; color: #f1f7fb; font-family: Arial, sans-serif; }
+    main { padding: 60px 90px; }
+    h1 { margin: 0; font-size: 52px; letter-spacing: -1px; }
+    .subtitle { color: #9eb7c8; font-size: 24px; margin: 10px 0 55px; }
+    .flow { display: flex; align-items: center; gap: 22px; }
+    .box { width: 248px; min-height: 210px; border: 2px solid #2f6573; border-radius: 20px; padding: 25px; background: #0d2434; }
+    .box h2 { margin: 0 0 14px; color: #91e3d0; font-size: 26px; }
+    .box p { margin: 0; color: #d3e2eb; line-height: 1.45; font-size: 19px; }
+    .arrow { color: #f4cd7e; font-size: 48px; }
+    .cloud { margin-top: 56px; border: 2px solid #56468a; border-radius: 20px; padding: 27px 34px; background: #15152a; }
+    .cloud h2 { margin: 0 0 18px; color: #c9b9ff; font-size: 28px; }
+    .tags { display: flex; gap: 18px; flex-wrap: wrap; }
+    .tag { padding: 14px 19px; border-radius: 10px; background: #242044; color: #ebe6ff; font-size: 20px; }
+    .boundary { margin-top: 48px; padding: 24px 30px; border-left: 7px solid #85d6c7; background: #0e2a35; font-size: 25px; line-height: 1.4; }
+    strong { color: #fff; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>RubricOps</h1>
+    <p class="subtitle">Teacher-supervised assessment operations for synthetic assessment packets</p>
+    <section class="flow">
+      <article class="box"><h2>1. Intake</h2><p>Validates a synthetic question, expected answer, response, and extraction confidence.</p></article>
+      <div class="arrow">→</div>
+      <article class="box"><h2>2. Specialists</h2><p>Bounded evidence checks identify missing, ambiguous, or conflicting material.</p></article>
+      <div class="arrow">→</div>
+      <article class="box"><h2>3. Orchestrator</h2><p>Uses the evidence to choose and log the specific next action.</p></article>
+      <div class="arrow">→</div>
+      <article class="box"><h2>4. Teacher</h2><p>Approves, corrects, or rejects the recommendation before any final action.</p></article>
+    </section>
+    <section class="cloud">
+      <h2>Required technology path</h2>
+      <div class="tags"><span class="tag">Google ADK</span><span class="tag">Gemini 3.5 Flash</span><span class="tag">FastAPI</span><span class="tag">Cloud Run</span><span class="tag">Cloud Build</span><span class="tag">Artifact Registry</span></div>
+    </section>
+    <p class="boundary"><strong>Safety boundary:</strong> RubricOps never finalizes a grade or changes a learner record. Insufficient evidence becomes an explicit teacher-review task, with its rationale retained in the activity trace.</p>
+  </main>
+</body>
+</html>
