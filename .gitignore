@@ -5,3 +5,4 @@ __pycache__/
 *.log
 rubricops-demo.png
 rubricops-thumbnail.png
+output/

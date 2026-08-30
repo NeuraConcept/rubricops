@@ -1,0 +1,49 @@
+Teachers do not receive neat grading prompts. They receive question papers,
+answer keys, handwritten responses, rubric criteria and exceptions in different
+formats. When any of that evidence is incomplete, a single opaque score is the
+wrong thing to automate. RubricOps turns that messy handoff into a reviewable
+assessment operations workflow.
+
+The design begins with a clear control boundary. RubricOps never finalizes a
+grade and it never changes a learner record. Its job is to prepare a bounded,
+traceable next action for the teacher. This is a deliberate product choice: in
+assessment workflows, uncertainty should be made visible rather than hidden
+behind a confident-looking number.
+
+Here is a synthetic assessment packet. The question asks a learner to solve
+three x plus four equals nineteen. The expected answer is x equals five. The
+response appears plausible, but the extraction confidence is only point four
+seven. That confidence signal is enough to stop an automated handoff.
+
+First, intake validates the packet and creates the trace. Next, the
+evidence-quality specialist marks the extraction as unsafe to act on. The
+rubric-alignment specialist checks whether the supplied question and expected
+answer are sufficient for a bounded recommendation. Finally, the Google ADK
+orchestrator routes the packet to review extraction. It does not invent a
+score, and it does not override the teacher.
+
+With a clear packet, the workflow becomes ready for teacher approval. Notice
+that it still does not become finalized. The recommended next action is to
+approve or correct. RubricOps reduces the manual work of finding uncertainty,
+while preserving the teacher's final judgment and the ability to correct the
+recommendation.
+
+The architecture is built around a Google ADK orchestrator and two bounded
+specialists: evidence quality and rubric alignment. The specialists are
+configured with Gemini three point five Flash. A separate synthetic-only live
+ADK path is included in the repository so the same topology can be exercised
+end to end with an authorized Gemini key. The browser demonstration stays
+deterministic so a judge can reproduce the safety boundary without credentials
+or student data.
+
+The FastAPI prototype is deployed on Google Cloud Run. The service is private
+because the organization policy does not allow anonymous invokers; the public
+repository includes the deployment commands, the architecture diagram, local
+setup instructions and the test suite. This keeps the infrastructure evidence
+real without exposing a model-backed endpoint or a credentialed workflow.
+
+RubricOps is a fresh standalone hackathon project. It uses only synthetic
+assessment data. The central idea is simple: assessment automation should not
+make uncertainty disappear. It should turn incomplete evidence into a visible,
+actionable teacher decision. That is how automation becomes genuinely useful
+in school assessment operations.
