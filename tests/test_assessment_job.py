@@ -18,6 +18,14 @@ def test_routes_ambiguous_evidence_to_teacher_queue():
 
     assert result.status == "needs_teacher_review"
     assert result.next_action == "review_extraction"
+    assert [event.actor for event in result.events] == [
+        "intake",
+        "evidence_quality_specialist",
+        "rubric_alignment_specialist",
+        "orchestrator",
+    ]
+    assert "below 0.80" in result.events[1].reason
+    assert "teacher approval" in result.events[2].reason
     assert result.events[-1].actor == "orchestrator"
     assert "low extraction confidence" in result.events[-1].reason
 
@@ -34,6 +42,13 @@ def test_auto_ready_packet_still_requires_teacher_approval():
 
     assert result.status == "ready_for_teacher_approval"
     assert result.next_action == "approve_or_correct"
+    assert [event.actor for event in result.events] == [
+        "intake",
+        "evidence_quality_specialist",
+        "rubric_alignment_specialist",
+        "orchestrator",
+    ]
+    assert "meets 0.80" in result.events[1].reason
     assert result.finalized is False
 
 

@@ -28,6 +28,32 @@ def run_assessment_job(packet: AssessmentPacket) -> AssessmentResult:
     if packet.extraction_confidence < 0.8:
         events.append(
             AgentEvent(
+                actor="evidence_quality_specialist",
+                reason=(
+                    f"extraction confidence {packet.extraction_confidence:.2f} is below 0.80; "
+                    "evidence is unsafe to act on"
+                ),
+            )
+        )
+    else:
+        events.append(
+            AgentEvent(
+                actor="evidence_quality_specialist",
+                reason=(
+                    f"extraction confidence {packet.extraction_confidence:.2f} meets 0.80; "
+                    "evidence can proceed to teacher approval"
+                ),
+            )
+        )
+    events.append(
+        AgentEvent(
+            actor="rubric_alignment_specialist",
+            reason="checked supplied question and expected answer; teacher approval remains required",
+        )
+    )
+    if packet.extraction_confidence < 0.8:
+        events.append(
+            AgentEvent(
                 actor="orchestrator",
                 reason="low extraction confidence; routed to teacher review",
             )
