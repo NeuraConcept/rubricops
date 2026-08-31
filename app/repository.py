@@ -66,7 +66,7 @@ class InMemoryCaseRepository:
         with self._lock:
             case = self._require_case(case_id)
             self._events[case_id].extend(events)
-            return self._replace_case(case, updated_at=utc_now())
+            return self._replace_case(case)
 
     def claim_for_processing(self, case_id: str) -> bool:
         with self._lock:

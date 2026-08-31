@@ -1,0 +1,79 @@
+import pytest
+
+from app.assessment import AssessmentPacket
+from app.repository import InMemoryCaseRepository
+from app.services import CaseIntakeService, DispatchError
+
+
+def ambiguous_packet() -> AssessmentPacket:
+    return AssessmentPacket(
+        question="Solve 3x + 4 = 19.",
+        expected_answer="x = 5",
+        student_answer="x = 5, because 3x = 15",
+        extraction_confidence=0.47,
+    )
+
+
+class FakePacketStore:
+    def __init__(self) -> None:
+        self.uris: list[str] = []
+        self.packets: dict[str, AssessmentPacket] = {}
+
+    def write_packet(self, case_id: str, packet: AssessmentPacket) -> str:
+        uri = f"gs://demo-packets/cases/{case_id}/input.json"
+        self.uris.append(uri)
+        self.packets[uri] = packet
+        return uri
+
+    def read_packet(self, packet_uri: str) -> AssessmentPacket:
+        return self.packets[packet_uri]
+
+
+class FakeCasePublisher:
+    def __init__(self) -> None:
+        self.case_ids: list[str] = []
+
+    def publish(self, case_id: str) -> str:
+        self.case_ids.append(case_id)
+        return "message-1"
+
+
+class FailingPublisher:
+    def publish(self, case_id: str) -> str:
+        raise RuntimeError("Pub/Sub is unavailable")
+
+
+def test_intake_stores_packet_creates_case_and_publishes_case_id():
+    repository = InMemoryCaseRepository()
+    packets = FakePacketStore()
+    publisher = FakeCasePublisher()
+    service = CaseIntakeService(repository, packets, publisher, case_id_factory=lambda: "case-1")
+
+    case = service.intake(ambiguous_packet())
+
+    assert case.status == "QUEUED"
+    assert case.packet_uri == "gs://demo-packets/cases/case-1/input.json"
+    assert packets.uris == [case.packet_uri]
+    assert publisher.case_ids == [case.case_id]
+    events, _ = repository.get_timeline(case.case_id)
+    assert [event.event_type for event in events] == ["intake_accepted", "job_dispatched"]
+    assert all("Solve" not in event.summary for event in events)
+
+
+def test_publish_failure_records_dispatch_failure_without_losing_case():
+    repository = InMemoryCaseRepository()
+    service = CaseIntakeService(
+        repository,
+        FakePacketStore(),
+        FailingPublisher(),
+        case_id_factory=lambda: "case-2",
+    )
+
+    with pytest.raises(DispatchError, match="case-2"):
+        service.intake(ambiguous_packet())
+
+    case = repository.get_case("case-2")
+    events, _ = repository.get_timeline("case-2")
+    assert case.status == "FAILED"
+    assert case.next_action == "retry_dispatch"
+    assert events[-1].event_type == "dispatch_failed"
