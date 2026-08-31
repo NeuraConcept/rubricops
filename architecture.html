@@ -6,19 +6,24 @@
   <style>
     * { box-sizing: border-box; }
     body { margin: 0; width: 1600px; height: 900px; background: #07131f; color: #f1f7fb; font-family: Arial, sans-serif; }
-    main { padding: 60px 90px; }
-    h1 { margin: 0; font-size: 52px; letter-spacing: -1px; }
-    .subtitle { color: #9eb7c8; font-size: 24px; margin: 10px 0 55px; }
-    .flow { display: flex; align-items: center; gap: 22px; }
-    .box { width: 248px; min-height: 210px; border: 2px solid #2f6573; border-radius: 20px; padding: 25px; background: #0d2434; }
-    .box h2 { margin: 0 0 14px; color: #91e3d0; font-size: 26px; }
-    .box p { margin: 0; color: #d3e2eb; line-height: 1.45; font-size: 19px; }
-    .arrow { color: #f4cd7e; font-size: 48px; }
-    .cloud { margin-top: 56px; border: 2px solid #56468a; border-radius: 20px; padding: 27px 34px; background: #15152a; }
-    .cloud h2 { margin: 0 0 18px; color: #c9b9ff; font-size: 28px; }
-    .tags { display: flex; gap: 18px; flex-wrap: wrap; }
-    .tag { padding: 14px 19px; border-radius: 10px; background: #242044; color: #ebe6ff; font-size: 20px; }
-    .boundary { margin-top: 48px; padding: 24px 30px; border-left: 7px solid #85d6c7; background: #0e2a35; font-size: 25px; line-height: 1.4; }
+    main { padding: 46px 72px; }
+    h1 { margin: 0; font-size: 48px; letter-spacing: -1px; }
+    .subtitle { color: #9eb7c8; font-size: 22px; margin: 8px 0 32px; }
+    .flow { display: flex; align-items: center; justify-content: center; gap: 14px; }
+    .box { width: 252px; min-height: 172px; border: 2px solid #2f6573; border-radius: 18px; padding: 20px; background: #0d2434; }
+    .box h2 { margin: 0 0 11px; color: #91e3d0; font-size: 23px; }
+    .box p { margin: 0; color: #d3e2eb; line-height: 1.42; font-size: 17px; }
+    .arrow { color: #f4cd7e; font-size: 40px; }
+    .platform { margin-top: 30px; border: 2px solid #56468a; border-radius: 18px; padding: 21px 25px; background: #15152a; }
+    .platform h2 { margin: 0 0 17px; color: #c9b9ff; font-size: 25px; }
+    .platform-flow { display: flex; align-items: stretch; gap: 13px; }
+    .cloud-box { flex: 1; min-height: 142px; border-radius: 13px; padding: 15px; background: #242044; }
+    .cloud-box h3 { margin: 0 0 8px; color: #ebe6ff; font-size: 19px; }
+    .cloud-box p { margin: 0; color: #d7d1ef; font-size: 15px; line-height: 1.35; }
+    .cloud-arrow { align-self: center; color: #f4cd7e; font-size: 30px; }
+    .tags { display: flex; gap: 11px; flex-wrap: wrap; margin-top: 17px; }
+    .tag { padding: 9px 13px; border-radius: 9px; background: #242044; color: #ebe6ff; font-size: 16px; }
+    .boundary { margin-top: 27px; padding: 18px 24px; border-left: 7px solid #85d6c7; background: #0e2a35; font-size: 21px; line-height: 1.35; }
     strong { color: #fff; }
   </style>
 </head>
@@ -27,17 +32,28 @@
     <h1>RubricOps</h1>
     <p class="subtitle">Teacher-supervised assessment operations for synthetic assessment packets</p>
     <section class="flow">
-      <article class="box"><h2>1. Intake</h2><p>Validates a synthetic question, expected answer, response, and extraction confidence.</p></article>
+      <article class="box"><h2>1. Synthetic packet</h2><p>A fixture is validated before intake. No real learner or school data is accepted.</p></article>
       <div class="arrow">→</div>
-      <article class="box"><h2>2. Specialists</h2><p>Bounded evidence checks identify missing, ambiguous, or conflicting material.</p></article>
+      <article class="box"><h2>2. Private intake</h2><p>The API creates a durable case and audit event, then stores the synthetic packet.</p></article>
       <div class="arrow">→</div>
-      <article class="box"><h2>3. Orchestrator</h2><p>Uses the evidence to choose and log the specific next action.</p></article>
+      <article class="box"><h2>3. Specialist workflow</h2><p>Evidence quality, rubric alignment, and escalation specialists produce a bounded next action.</p></article>
       <div class="arrow">→</div>
-      <article class="box"><h2>4. Teacher</h2><p>Approves, corrects, or rejects the recommendation before any final action.</p></article>
+      <article class="box"><h2>4. Teacher decision</h2><p>Teacher approval or re-extraction creates the next durable task and audit event.</p></article>
     </section>
-    <section class="cloud">
-      <h2>Required technology path</h2>
-      <div class="tags"><span class="tag">Google ADK</span><span class="tag">Gemini 3.5 Flash</span><span class="tag">FastAPI</span><span class="tag">Cloud Run</span><span class="tag">Cloud Build</span><span class="tag">Artifact Registry</span></div>
+    <section class="platform">
+      <h2>Asynchronous Google Cloud workflow</h2>
+      <div class="platform-flow">
+        <article class="cloud-box"><h3>Cloud Storage</h3><p>Private packet object</p></article>
+        <div class="cloud-arrow">→</div>
+        <article class="cloud-box"><h3>Pub/Sub</h3><p>Case-ID-only async job</p></article>
+        <div class="cloud-arrow">→</div>
+        <article class="cloud-box"><h3>Cloud Run worker</h3><p>Private, lease-safe processing</p></article>
+        <div class="cloud-arrow">↔</div>
+        <article class="cloud-box"><h3>Firestore</h3><p>Case state, audit, follow-up task</p></article>
+        <div class="cloud-arrow">↔</div>
+        <article class="cloud-box"><h3>Vertex AI</h3><p>Google ADK + Gemini 3.7 Flash</p></article>
+      </div>
+      <div class="tags"><span class="tag">FastAPI</span><span class="tag">Cloud Scheduler recovery</span><span class="tag">OIDC service identity</span><span class="tag">Human approval boundary</span></div>
     </section>
     <p class="boundary"><strong>Safety boundary:</strong> RubricOps never finalizes a grade or changes a learner record. Insufficient evidence becomes an explicit teacher-review task, with its rationale retained in the activity trace.</p>
   </main>
