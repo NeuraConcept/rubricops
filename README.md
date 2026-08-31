@@ -74,10 +74,18 @@ scripts/provision-hackathon.sh neuraconcept-rubricops-2026 asia-south1 --dry-run
 scripts/deploy-hackathon.sh neuraconcept-rubricops-2026 asia-south1 --dry-run
 ```
 
-After reviewing the dry run, remove `--dry-run` to provision and deploy. The
-scripts create two private Cloud Run services, a regional Firestore database,
-a uniform-access packet bucket, a Pub/Sub topic and authenticated push
-subscription, a Cloud Scheduler dispatch sweep, and four dedicated
+After reviewing the dry run, set the OIDC audience that the teacher-facing
+client uses, then remove `--dry-run` to provision and deploy:
+
+```bash
+export RUBRICOPS_TEACHER_AUDIENCE=<teacher-client-id>.apps.googleusercontent.com
+scripts/provision-hackathon.sh neuraconcept-rubricops-2026 asia-south1
+scripts/deploy-hackathon.sh neuraconcept-rubricops-2026 asia-south1
+```
+
+The scripts create two private Cloud Run services, a regional Firestore
+database, a uniform-access packet bucket, a Pub/Sub topic and authenticated
+push subscription, a Cloud Scheduler dispatch sweep, and four dedicated
 least-privilege service identities.
 
 Both services receive only the configuration below:
@@ -88,7 +96,13 @@ GOOGLE_CLOUD_PROJECT=<isolated project>
 GOOGLE_CLOUD_LOCATION=global
 RUBRICOPS_MODEL_ID=gemini-3.7-flash
 RUBRICOPS_API_AUDIENCE=<private Cloud Run API URL>
+RUBRICOPS_TEACHER_AUDIENCE=<Google OIDC client ID for teacher actions>
 ```
+
+`RUBRICOPS_API_AUDIENCE` protects Cloud Run transport access. The separate
+teacher audience verifies the caller retained in the application
+`Authorization` header, so a teacher can never be confused with a worker or
+transport identity.
 
 `global` is deliberately limited to this synthetic standalone demonstration.
 It does not change GradeOwl's production regional configuration or authorize

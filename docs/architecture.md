@@ -425,10 +425,12 @@ Pub/Sub push subscription and a two-minute private Cloud Scheduler sweep for
 durable `PUBLISH_PENDING` cases.
 
 The API is first deployed privately, then its observed Cloud Run URL is set as
-`RUBRICOPS_API_AUDIENCE`. Teacher actions use that audience to verify their
-Google OIDC identity. A caller that sends its platform token in
-`X-Serverless-Authorization` can keep its `Authorization` token available to
-the application verifier.
+`RUBRICOPS_API_AUDIENCE` for Cloud Run transport authentication.
+`RUBRICOPS_TEACHER_AUDIENCE` is supplied separately as the teacher-facing
+Google OIDC client ID. A caller sends its platform ID token in
+`X-Serverless-Authorization` for Cloud Run and its teacher token in
+`Authorization` for the application verifier. The application uses only the
+verified teacher token subject for case ownership and decisions.
 
 The deployment scripts accept `--dry-run`, which prints the exact resource
 commands without contacting Google Cloud. Until a live run is recorded in

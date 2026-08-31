@@ -1,6 +1,7 @@
 import app.main as main_module
 import pytest
 from fastapi import HTTPException
+from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import ValidationError
 
 from app.assessment import AssessmentPacket
@@ -20,6 +21,38 @@ from app.main import (
 )
 from app.repository import InMemoryCaseRepository
 from app.services import CaseIntakeService, TeacherDecisionService
+
+
+def test_teacher_principal_uses_the_dedicated_teacher_token_audience(monkeypatch):
+    """Cloud Run transport and application identity may require different audiences."""
+
+    settings = main_module.Settings(
+        project_id="rubricops-test",
+        packet_bucket="rubricops-test-packets",
+        triage_topic="rubricops-test-triage",
+        api_audience="https://rubricops-api.example.run.app",
+        teacher_audience="rubricops-teacher-client.apps.googleusercontent.com",
+    )
+    captured: dict[str, str] = {}
+
+    class Authenticator:
+        def authenticate(self, token: str, audience: str) -> TeacherPrincipal:
+            captured["token"] = token
+            captured["audience"] = audience
+            return TeacherPrincipal(subject="teacher-subject", email="teacher@example.edu")
+
+    monkeypatch.setattr(main_module.Settings, "from_env", lambda: settings)
+    monkeypatch.setattr(main_module, "GoogleOidcTeacherAuthenticator", Authenticator)
+
+    principal = main_module.get_teacher_principal(
+        HTTPAuthorizationCredentials(scheme="Bearer", credentials="teacher-token")
+    )
+
+    assert principal.subject == "teacher-subject"
+    assert captured == {
+        "token": "teacher-token",
+        "audience": "rubricops-teacher-client.apps.googleusercontent.com",
+    }
 
 
 def test_teacher_decision_endpoint_returns_the_created_next_task():

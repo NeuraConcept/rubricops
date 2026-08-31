@@ -52,10 +52,11 @@ def get_teacher_principal(
     if credentials is None:
         raise HTTPException(status_code=401, detail="teacher identity token is required")
     settings = Settings.from_env()
-    if not settings.api_audience:
+    teacher_audience = settings.teacher_audience or settings.api_audience
+    if not teacher_audience:
         raise HTTPException(status_code=503, detail="teacher identity verification is not configured")
     try:
-        return GoogleOidcTeacherAuthenticator().authenticate(credentials.credentials, settings.api_audience)
+        return GoogleOidcTeacherAuthenticator().authenticate(credentials.credentials, teacher_audience)
     except AuthenticationError as error:
         raise HTTPException(status_code=401, detail="teacher identity token is invalid") from error
 

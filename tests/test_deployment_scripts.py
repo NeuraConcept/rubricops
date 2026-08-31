@@ -65,3 +65,4 @@ def test_deploy_dry_run_creates_two_private_services_and_an_authenticated_push_s
     assert "--push-auth-service-account" in output
     assert "--push-auth-token-audience" in output
     assert "RUBRICOPS_API_AUDIENCE" in output
+    assert "RUBRICOPS_TEACHER_AUDIENCE" in output
