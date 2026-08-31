@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from app.assessment import AssessmentPacket, run_assessment_job
 from app.cloud import CasePublisher, PacketStore
-from app.domain import AssessmentCase, AuditEvent
+from app.domain import AssessmentCase, AuditEvent, FollowUpTask, TeacherDecision
 from app.repository import CaseRepository, CaseStateError
 
 
@@ -94,8 +94,12 @@ class CaseWorkerService:
                 )
             ],
         )
-        packet = self._packet_store.read_packet(case.packet_uri)
-        self._triage_runner(packet)
+        try:
+            packet = self._packet_store.read_packet(case.packet_uri)
+            self._triage_runner(packet)
+        except Exception:
+            self._repository.release_for_retry(case_id)
+            raise
         result = run_assessment_job(packet)
         status = (
             "AWAITING_TEACHER_REVIEW"
@@ -105,6 +109,7 @@ class CaseWorkerService:
         events = [
             AuditEvent.create(case_id, "specialist_trace", event.actor, event.reason)
             for event in result.events
+            if event.actor != "intake"
         ]
         events.append(
             AuditEvent.create(
@@ -115,3 +120,35 @@ class CaseWorkerService:
             )
         )
         return self._repository.complete_triage(case_id, status, result.next_action, events)
+
+
+class TeacherDecisionService:
+    """Converts a teacher's bounded decision into the workflow's next durable task."""
+
+    _DECISION_TASKS = {
+        "request_reextraction": (
+            "REEXTRACT_PACKET",
+            "Re-extract the synthetic assessment packet under teacher direction",
+        ),
+        "approve_evidence": (
+            "BEGIN_RUBRIC_REVIEW",
+            "Begin teacher-approved rubric review for the synthetic packet",
+        ),
+    }
+
+    def __init__(self, repository: CaseRepository) -> None:
+        self._repository = repository
+
+    def decide(self, case_id: str, decision: str, note: str) -> tuple[AssessmentCase, FollowUpTask]:
+        if decision not in self._DECISION_TASKS:
+            raise ValueError("decision must be request_reextraction or approve_evidence")
+        normalized_note = note.strip()
+        if not normalized_note:
+            raise ValueError("teacher note is required")
+        if len(normalized_note) > 500:
+            raise ValueError("teacher note must contain at most 500 characters")
+        task_type, summary = self._DECISION_TASKS[decision]
+        teacher_decision = TeacherDecision.create(decision, normalized_note)
+        task = FollowUpTask.new(case_id, task_type, summary)
+        case = self._repository.record_decision(case_id, teacher_decision, task)
+        return case, task

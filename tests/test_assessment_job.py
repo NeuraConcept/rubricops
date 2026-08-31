@@ -1,5 +1,8 @@
 import os
 
+import pytest
+from fastapi import HTTPException
+
 from app.assessment import AssessmentPacket, run_assessment_job
 from app.agent import build_triage_agent
 from app.adk_runtime import configure_vertex_runtime, prompt_for_packet
@@ -58,12 +61,12 @@ def test_auto_ready_packet_still_requires_teacher_approval():
     assert result.finalized is False
 
 
-def test_demo_job_endpoint_returns_traceable_teacher_queue():
-    body = create_demo_job(DemoRequest(scenario="ambiguous"))
+def test_legacy_demo_job_endpoint_directs_callers_to_the_durable_case_flow():
+    with pytest.raises(HTTPException) as error:
+        create_demo_job(DemoRequest(scenario="ambiguous"))
 
-    assert body["status"] == "needs_teacher_review"
-    assert body["next_action"] == "review_extraction"
-    assert body["events"][-1]["actor"] == "orchestrator"
+    assert error.value.status_code == 410
+    assert error.value.detail == "Use /api/demo-cases/ambiguous for the durable case workflow"
 
 
 def test_triage_agent_is_a_bounded_google_adk_agent():

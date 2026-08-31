@@ -3,7 +3,7 @@ import pytest
 from app.assessment import AssessmentPacket
 from app.domain import AssessmentCase
 from app.repository import InMemoryCaseRepository
-from app.services import CaseIntakeService, CaseWorkerService, DispatchError
+from app.services import CaseIntakeService, CaseWorkerService, DispatchError, TeacherDecisionService
 
 
 def ambiguous_packet() -> AssessmentPacket:
@@ -114,3 +114,77 @@ def test_worker_ignores_a_duplicate_delivery_after_case_completion():
 
     assert repeated.status == "AWAITING_TEACHER_REVIEW"
     assert calls == ["called"]
+
+
+def test_worker_requeues_a_case_when_vertex_triage_has_a_transient_failure():
+    """Catches a worker failure that leaves a Pub/Sub redelivery stuck in PROCESSING."""
+
+    repository = InMemoryCaseRepository()
+    packets = FakePacketStore()
+    packet_uri = packets.write_packet("case-retry", ambiguous_packet())
+    repository.create_case(AssessmentCase.new("case-retry", packet_uri))
+    outcomes = [RuntimeError("Vertex temporarily unavailable"), "triage complete"]
+
+    def triage_runner(_: AssessmentPacket) -> str:
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    service = CaseWorkerService(repository, packets, triage_runner=triage_runner)
+
+    with pytest.raises(RuntimeError, match="temporarily unavailable"):
+        service.process("case-retry")
+
+    released = repository.get_case("case-retry")
+    assert released is not None
+    assert released.status == "QUEUED"
+    assert released.next_action == "triage_packet"
+
+    completed = service.process("case-retry")
+
+    events, _ = repository.get_timeline("case-retry")
+    assert completed.status == "AWAITING_TEACHER_REVIEW"
+    assert [event.event_type for event in events].count("worker_retry_scheduled") == 1
+    assert [event.event_type for event in events].count("vertex_adk_completed") == 1
+
+
+def test_reextraction_decision_creates_a_durable_follow_up_task():
+    repository = InMemoryCaseRepository()
+    repository.create_case(AssessmentCase.new("case-5", "gs://demo-packets/cases/case-5/input.json"))
+    assert repository.claim_for_processing("case-5") is True
+    repository.complete_triage("case-5", "AWAITING_TEACHER_REVIEW", "review_extraction", [])
+
+    case, task = TeacherDecisionService(repository).decide(
+        "case-5",
+        "request_reextraction",
+        "The scanned equals sign is unclear.",
+    )
+
+    events, tasks = repository.get_timeline("case-5")
+    assert case.status == "REEXTRACTION_REQUESTED"
+    assert case.finalized is False
+    assert task.task_type == "REEXTRACT_PACKET"
+    assert task.status == "OPEN"
+    assert tasks == [task]
+    assert [event.event_type for event in events[-2:]] == [
+        "teacher_decision_recorded",
+        "follow_up_task_created",
+    ]
+
+
+def test_evidence_approval_creates_a_rubric_review_task():
+    repository = InMemoryCaseRepository()
+    repository.create_case(AssessmentCase.new("case-6", "gs://demo-packets/cases/case-6/input.json"))
+    assert repository.claim_for_processing("case-6") is True
+    repository.complete_triage("case-6", "AWAITING_TEACHER_APPROVAL", "approve_or_correct", [])
+
+    case, task = TeacherDecisionService(repository).decide(
+        "case-6",
+        "approve_evidence",
+        "Source packet checked.",
+    )
+
+    assert case.status == "EVIDENCE_APPROVED"
+    assert case.finalized is False
+    assert task.task_type == "BEGIN_RUBRIC_REVIEW"

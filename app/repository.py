@@ -20,6 +20,8 @@ class CaseRepository(Protocol):
 
     def claim_for_processing(self, case_id: str) -> bool: ...
 
+    def release_for_retry(self, case_id: str) -> AssessmentCase: ...
+
     def complete_triage(
         self,
         case_id: str,
@@ -75,6 +77,21 @@ class InMemoryCaseRepository:
                 return False
             self._replace_case(case, status="PROCESSING", next_action="triage_packet")
             return True
+
+    def release_for_retry(self, case_id: str) -> AssessmentCase:
+        with self._lock:
+            case = self._require_case(case_id)
+            if case.status != "PROCESSING":
+                raise CaseStateError(f"case {case_id} cannot retry from {case.status}")
+            self._events[case_id].append(
+                AuditEvent.create(
+                    case_id,
+                    "worker_retry_scheduled",
+                    "worker",
+                    "Triage did not complete; released the case for Pub/Sub redelivery",
+                )
+            )
+            return self._replace_case(case, status="QUEUED", next_action="triage_packet")
 
     def complete_triage(
         self,
@@ -182,6 +199,21 @@ class FirestoreCaseRepository:
         except CaseStateError:
             return False
         return True
+
+    def release_for_retry(self, case_id: str) -> AssessmentCase:
+        event = AuditEvent.create(
+            case_id,
+            "worker_retry_scheduled",
+            "worker",
+            "Triage did not complete; released the case for Pub/Sub redelivery",
+        )
+        return self._transition(
+            case_id,
+            {"PROCESSING"},
+            status="QUEUED",
+            next_action="triage_packet",
+            events=[event],
+        )
 
     def complete_triage(
         self,
