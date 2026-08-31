@@ -1,30 +1,34 @@
 # RubricOps
 
-RubricOps is a teacher-supervised assessment-operations agent built for the All Things Agentic Hackathon.
+RubricOps is a synthetic-only, teacher-supervised assessment-operations
+workflow for the All Things Agentic Hackathon. It turns ambiguous assessment
+evidence into a durable review case and a bounded next task. It never
+finalizes a grade, alters a learner record, or processes real student data.
 
-It demonstrates how a specialist-agent workflow can turn an ambiguous, synthetic assessment packet into a traceable teacher-review queue. It does not finalize grades or use real student data.
-
-The demo records a teacher's next step—approve evidence or request
-re-extraction—as a new audit event. That action closes the review loop without
-ever converting an automated recommendation into a finalized grade.
-
-## Architecture
+## What happens to a packet
 
 ```text
-Synthetic packet -> intake validation -> evidence-quality specialist
-                                  |    -> rubric-alignment specialist
-                                  `--> ADK orchestrator -> teacher approval queue
-                                                   |
-                                                   `-> Gemini 3.5 Flash
-
-Browser -> FastAPI on Cloud Run -> deterministic demo workflow
+synthetic packet
+  -> Cloud Storage object
+  -> Firestore case + intake audit event
+  -> Pub/Sub message containing only the case ID
+  -> private Cloud Run worker
+  -> Google ADK orchestrator on Vertex AI Gemini 3.7 Flash
+  -> evidence quality, rubric alignment, and escalation specialists
+  -> teacher review or teacher approval
+  -> durable follow-up task + audit timeline
 ```
+
+The policy outcome is deterministic and intentionally non-finalizing. The
+Vertex run is a bounded specialist operation whose response is not saved; the
+audit trail contains only short safe summaries, actor names, timestamps, and
+case IDs.
 
 ## Reproducible testing
 
-The default workflow runs entirely on committed synthetic fixtures. It needs no
-cloud account, model credential, student data, or network access after the
-dependencies are installed.
+The default suite makes no cloud or model call. It uses committed synthetic
+fixtures and in-memory adapters for Cloud Storage, Pub/Sub, Firestore, and
+Vertex execution.
 
 ```bash
 python3 -m venv .venv
@@ -33,49 +37,56 @@ python3 -m venv .venv
 .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-Open `http://127.0.0.1:8000` and run the two supplied cases:
+The local API exposes two deterministic fixtures:
 
-1. **Ambiguous packet** must enter `needs_teacher_review` with the next action
-   `review_extraction`; the trace names intake, evidence quality, rubric
-   alignment, and orchestration.
-2. **Clear packet** must enter `ready_for_teacher_approval`. It must not
-   finalize a grade.
-3. Choose **Request re-extraction** or **Approve evidence**. The case must add
-   the teacher decision to its audit trail while keeping `finalized: false`.
+- `POST /api/demo-cases/ambiguous` returns an `AWAITING_TEACHER_REVIEW` case.
+- `POST /api/demo-cases/clear` returns an `AWAITING_TEACHER_APPROVAL` case.
+- `POST /api/demo-cases/{case_id}/teacher-decisions` accepts either
+  `request_reextraction` or `approve_evidence` plus a teacher note, then
+  creates an open follow-up task while retaining `finalized: false`.
 
-The automated suite covers these state transitions, the teacher-decision API,
-and the bounded ADK topology. The browser test is deliberately deterministic,
-so a judge can reproduce the decision boundary without any credentials.
+The compatibility endpoint `POST /api/demo-job` deliberately returns `410` so
+the older ephemeral workflow cannot be confused with the durable case flow.
 
-## Verify the live ADK path
+## Prepare the private Cloud Run workflow
 
-The public demo deliberately uses deterministic fixtures. To exercise the same
-orchestrator through Gemini 3.5 Flash, set `GEMINI_API_KEY` locally and run:
+RubricOps uses an isolated project and Google application-default credentials.
+It never needs a browser-visible key, an API key, or a static service-account
+key in Cloud Run.
 
 ```bash
-.venv/bin/python -c "import asyncio; from app.assessment import AssessmentPacket; from app.adk_runtime import run_synthetic_triage; print(asyncio.run(run_synthetic_triage(AssessmentPacket(question='Solve 3x + 4 = 19.', expected_answer='x = 5', student_answer='x = 5', extraction_confidence=0.98))))"
+scripts/provision-hackathon.sh neuraconcept-rubricops-2026 asia-south1 --dry-run
+scripts/deploy-hackathon.sh neuraconcept-rubricops-2026 asia-south1 --dry-run
 ```
 
-Use synthetic or explicitly authorized evidence only. The live path returns a
-bounded recommendation; it does not finalize a grade or alter a learner record.
+After reviewing the dry run, remove `--dry-run` to provision and deploy. The
+scripts create two private Cloud Run services, a regional Firestore database,
+a uniform-access packet bucket, a Pub/Sub topic and authenticated push
+subscription, and three dedicated least-privilege service identities.
 
-## Deploy to Cloud Run
+Both services receive only the configuration below:
 
-```bash
-gcloud run deploy rubricops \
-  --source . \
-  --region asia-south1 \
-  --project neuraconcept-rubricops-2026 \
-  --no-allow-unauthenticated \
-  --min-instances 0 \
-  --max-instances 1 \
-  --memory 512Mi
+```text
+GOOGLE_GENAI_USE_VERTEXAI=TRUE
+GOOGLE_CLOUD_PROJECT=<isolated project>
+GOOGLE_CLOUD_LOCATION=global
+RUBRICOPS_MODEL_ID=gemini-3.7-flash
 ```
 
-The deployed demo is private. Use the local path above for a credential-free
-reproduction, or authenticate with an authorized Google account before
-invoking the Cloud Run service.
+`global` is deliberately limited to this synthetic standalone demonstration.
+It does not change GradeOwl's production regional configuration or authorize
+RubricOps to receive school data.
+
+## Deployment evidence
+
+The deployment scripts are checked in and dry-run tested. Live resource IDs,
+private revisions, an authenticated synthetic case, and a continuous demo
+recording are documented only after they are observed; see
+[`docs/deployment-proof.md`](docs/deployment-proof.md) when available.
 
 ## Competition disclosure
 
-This is a new standalone project. Its demo uses only synthetic assessment data. The project contains a Google ADK orchestrator with two bounded Gemini 3.5 Flash specialists; the deterministic demo lets judges reproduce the teacher-control boundary without requiring model credentials.
+This is a new standalone project. The demonstration uses synthetic assessment
+packets only. Google ADK coordinates three bounded specialists through Vertex
+AI Gemini 3.7 Flash, while deterministic policy ensures each case ends with a
+teacher-controlled next action rather than a grade.

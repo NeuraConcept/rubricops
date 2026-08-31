@@ -1,7 +1,7 @@
 # RubricOps architecture
 
-**Status:** Hackathon prototype architecture and GradeOwl integration design  
-**Data classification:** Synthetic data only in the current prototype  
+**Status:** Implemented synthetic workflow; private-cloud deployment pending live evidence
+**Data classification:** Synthetic data only in the current workflow
 **Primary decision:** RubricOps may recommend and route an assessment action; it
 must never finalize a grade or alter a learner record.
 
@@ -48,29 +48,29 @@ the target controls in this document are implemented and approved.
 
 ## 3. Architecture at a glance
 
-### 3.1 Current prototype
+### 3.1 Implemented RubricOps workflow
 
 ```mermaid
 flowchart LR
-    U[Teacher / judge browser] --> API[FastAPI demo API]
-    API --> P[Deterministic packet workflow]
-    P --> EQ[Evidence-quality specialist trace]
-    P --> RA[Rubric-alignment specialist trace]
-    EQ --> O[Orchestrator decision]
-    RA --> O
-    O --> Q[Ephemeral teacher-review queue]
-    U -->|approve evidence or request re-extraction| Q
-
-    API -. optional synthetic-only run .-> ADK[Google ADK runner]
-    ADK --> G[Gemini 3.5 Flash]
-    API --> CR[Cloud Run demo service]
+    U[Teacher / judge] --> API[Private Cloud Run intake API]
+    API --> CS[Cloud Storage packet]
+    API --> FS[(Firestore case + audit)]
+    API --> PS[Pub/Sub case ID]
+    PS -->|OIDC push| W[Private Cloud Run worker]
+    W --> CS
+    W --> ADK[Google ADK orchestration]
+    ADK --> G[Vertex AI Gemini 3.7 Flash]
+    W --> FS
+    U -->|teacher decision| API
+    API --> T[Durable follow-up task]
+    T --> FS
 ```
 
-The browser interface uses a deterministic route so that the safety boundary
-is reproducible without model credentials. The optional ADK runtime is a
-separate, synthetic-only execution path that calls Gemini 3.5 Flash when a
-local `GEMINI_API_KEY` is explicitly supplied. It is intentionally not
-enabled in the Cloud Run demo service.
+The checked-in implementation uses local in-memory adapters for the
+credential-free synthetic path and Cloud Storage, Firestore, Pub/Sub, and
+Vertex adapters for the private Cloud Run path. The deployment scripts exist,
+but this document does not claim a live upgraded case until deployment proof
+is recorded.
 
 ### 3.2 Target GradeOwl integration
 
@@ -102,25 +102,28 @@ Vertex identity path.
 
 ### 4.1 Components
 
-| Component | Location | Responsibility | Current limitation |
+| Component | Location | Responsibility | Boundary |
 | --- | --- | --- | --- |
-| Demo API | `app/main.py` | Serves the browser page and demo/job endpoints. | No authentication; appropriate only for synthetic demo traffic. |
-| Deterministic workflow | `app/assessment.py` | Produces a reproducible specialist trace and a bounded next action. | Uses a confidence threshold rather than extracted document evidence. |
-| Review queue | `app/jobs.py` | Holds synthetic jobs and records a teacher decision as an audit event. | In-memory only; all jobs disappear on restart. |
-| ADK topology | `app/agent.py` | Defines a parent triage agent with two specialist sub-agents. | No production tool connections or durable session state. |
-| Live ADK runtime | `app/adk_runtime.py` | Runs the topology against Gemini for an explicitly authorized synthetic packet. | Local opt-in only; no retry, budget policy, or durable audit record. |
-| Browser demo | `app/main.py` | Shows the trace and enables two sample teacher decisions. | It is a compact demo UI, not a production teacher workspace. |
-| Container | `Dockerfile` | Packages FastAPI and dependencies for Cloud Run. | Does not inject a model credential by design. |
+| Intake API | `app/main.py` | Stores an explicitly supplied synthetic packet, creates a case, and publishes its case ID. | Cloud runtime is private; local demo uses in-memory adapters. |
+| Packet and queue adapters | `app/cloud.py` | Writes immutable packet JSON and publishes only `{"case_id": "..."}`. | No raw packet text enters Pub/Sub. |
+| Case repository | `app/repository.py` | Maintains Firestore `cases`, `events`, and `tasks` records through state-checked transitions. | The local adapter is only for reproducible tests and demo. |
+| Deterministic policy | `app/assessment.py` | Produces a reproducible specialist trace and bounded next action. | It routes evidence; it never derives a grade. |
+| ADK topology | `app/agent.py` | Defines the triage parent and three bounded specialists. | No model response is retained in the audit log. |
+| Vertex runtime | `app/adk_runtime.py` | Uses application-default credentials and Vertex Gemini 3.7 Flash for a synthetic triage call. | A failed call releases its case for Pub/Sub redelivery. |
+| Worker endpoint | `app/worker_main.py` | Receives authenticated Pub/Sub push, claims an idempotent case, and stores the safe trace. | Cloud Run IAM is the external authorization boundary. |
+| Teacher decision service | `app/services.py` | Turns a teacher decision into a state transition and an open next task. | Only two explicit decisions are accepted. |
+| Container | `Dockerfile` | Packages the API and worker entry points for Cloud Run source builds. | Cloud configuration is supplied at deployment, never embedded. |
 
 ### 4.2 Specialist topology
 
-`assessment_triage` is the parent ADK agent. It contains two bounded
-sub-agents, all configured for Gemini 3.5 Flash:
+`assessment_triage` is the parent ADK orchestrator. It contains three bounded
+specialists, all configured for Vertex Gemini 3.7 Flash:
 
 | Agent | Input | Output responsibility | Prohibited action |
 | --- | --- | --- | --- |
 | `evidence_quality_specialist` | Extraction-confidence and supplied packet evidence | State whether evidence is sufficient to act on. | Finalizing a grade or changing a learner record. |
 | `rubric_alignment_specialist` | Question, expected answer, and response | Flag absent or conflicting rubric evidence. | Finalizing a grade or changing a learner record. |
+| `escalation_specialist` | Specialist findings and confidence policy | Route uncertainty to teacher review or teacher approval. | Finalizing a grade or changing a learner record. |
 | `assessment_triage` | The packet and specialist context | Recommend one bounded next action with a reason. | Inventing absent facts, finalizing a grade, or changing a learner record. |
 
 The deterministic path mirrors this topology in its event sequence:
@@ -129,13 +132,14 @@ The deterministic path mirrors this topology in its event sequence:
 intake
   -> evidence_quality_specialist
   -> rubric_alignment_specialist
+  -> escalation_specialist
   -> orchestrator
   -> teacher
 ```
 
-This makes the demo legible, but it must not be mistaken for a claim that the
-deterministic path calls the model. Only `run_synthetic_triage()` invokes the
-ADK runner and Gemini.
+This makes the local fixture reproducible. The worker executes the same ADK
+topology through Vertex AI, then persists only a bounded completion summary,
+not model reasoning or model response text.
 
 ### 4.3 Current request flow
 
@@ -143,26 +147,32 @@ ADK runner and Gemini.
 sequenceDiagram
     participant B as Browser
     participant A as FastAPI API
-    participant W as Deterministic workflow
-    participant Q as In-memory queue
+    participant S as Cloud Storage
+    participant F as Firestore
+    participant P as Pub/Sub
+    participant W as Cloud Run worker
+    participant V as Vertex ADK
 
-    B->>A: POST /api/demo-job {scenario}
-    A->>W: create synthetic assessment packet
-    W->>W: intake and specialist checks
-    W->>W: choose teacher-review action
-    A->>Q: create ephemeral job
-    A-->>B: job ID, status, trace, next action
-    B->>A: POST /api/jobs/{id}/teacher-decision
-    A->>Q: append teacher audit event
-    A-->>B: updated trace; finalized=false
+    B->>A: POST /api/cases synthetic packet
+    A->>S: write cases/{case_id}/input.json
+    A->>F: create QUEUED case + intake event
+    A->>P: publish {case_id}
+    P->>W: OIDC-authenticated push
+    W->>F: transactionally claim PROCESSING
+    W->>S: read packet
+    W->>V: run bounded specialist topology
+    W->>F: write specialist trace + teacher state
+    B->>A: POST teacher decision
+    A->>F: write decision, follow-up task, and audit events
+    A-->>B: updated case; finalized=false
 ```
 
 The two built-in scenarios are:
 
 | Scenario | Confidence | Result | Next action |
 | --- | ---: | --- | --- |
-| `ambiguous` | 0.47 | `needs_teacher_review` | `review_extraction` |
-| `clear` | 0.98 | `ready_for_teacher_approval` | `approve_or_correct` |
+| `ambiguous` | 0.47 | `AWAITING_TEACHER_REVIEW` | `review_extraction` |
+| `clear` | 0.98 | `AWAITING_TEACHER_APPROVAL` | `approve_or_correct` |
 
 Both remain `finalized=false`.
 
@@ -171,14 +181,17 @@ Both remain `finalized=false`.
 | Endpoint | Purpose | Key response fields | Failure behavior |
 | --- | --- | --- | --- |
 | `GET /health` | Process health probe. | `status` | Intended for runtime health checks. |
-| `POST /api/demo-job` | Creates a synthetic review job. | `id`, `status`, `next_action`, `finalized`, `events` | `422` for a scenario other than `ambiguous` or `clear`. |
-| `GET /api/jobs/{job_id}` | Retrieves an ephemeral synthetic job. | Full job trace. | `404` for an unknown job. |
-| `POST /api/jobs/{job_id}/teacher-decision` | Records an allowed teacher decision. | Updated job trace, `teacher_decision`. | `404` for unknown job; request validation rejects unsupported decisions. |
+| `POST /api/cases` | Creates a durable case from an explicitly supplied synthetic packet. | `case_id`, `status`, `packet_uri`, `events` | `503` if durable intake or Pub/Sub dispatch fails. |
+| `POST /api/demo-cases/{scenario}` | Runs the committed local synthetic fixture through the same case contract. | Full non-finalizing case trace. | `422` for a scenario other than `ambiguous` or `clear`. |
+| `GET /api/cases/{case_id}` | Retrieves a durable case. | Case, safe events, and open tasks. | `404` for an unknown case. |
+| `GET /api/cases/{case_id}/timeline` | Retrieves a case and its complete safe audit timeline. | Case, events, and open tasks. | `404` for an unknown case. |
+| `POST /api/cases/{case_id}/teacher-decisions` | Records an allowed teacher decision and creates a next task. | Updated case plus `follow_up_task`. | `409` for an invalid state; `422` for invalid input. |
+| `POST /api/demo-job` | Legacy compatibility route. | None. | Always `410`; callers must use durable demo cases. |
 
 The teacher-decision request permits only `approve_evidence` and
-`request_reextraction`. It creates an audit event, sets
-`teacher_decision_recorded`, sets `next_action` to `none`, and retains
-`finalized=false`.
+`request_reextraction`. It transactionally writes a decision event and a
+follow-up task, moves the case to `EVIDENCE_APPROVED` or
+`REEXTRACTION_REQUESTED`, and retains `finalized=false`.
 
 ## 5. Data model and state
 
@@ -191,37 +204,58 @@ AssessmentPacket
   student_answer: str
   extraction_confidence: float
 
-AssessmentJob
-  id: UUID string
+AssessmentCase
+  case_id: UUID string
+  packet_uri: gs://bucket/cases/{case_id}/input.json
   status: str
   next_action: str
   finalized: bool
-  events: list[AgentEvent]
-  teacher_decision: optional str
+  created_at, updated_at
 
-AgentEvent
+AuditEvent
+  event_id: UUID string
+  case_id: UUID string
+  event_type: allowlisted string
   actor: str
-  reason: str
+  summary: redacted operational string
+  occurred_at: timestamp
+
+FollowUpTask
+  task_id: UUID string
+  case_id: UUID string
+  task_type: REEXTRACT_PACKET | BEGIN_RUBRIC_REVIEW
+  summary: fixed safe string
+  status: OPEN
+  created_at: timestamp
+
+TeacherDecision
+  decision: request_reextraction | approve_evidence
+  note: bounded teacher text (maximum 500 characters)
+  decided_at: timestamp
 ```
 
-`AssessmentJobStore` is a process-local dictionary. This is correct for a
-small synthetic demo because it contains no protected data and makes reset
-behavior obvious. It is not a durable queue, shared state mechanism, or
-production audit store.
+The `CaseRepository` protocol has a thread-safe `InMemoryCaseRepository` for
+reproducible tests and a `FirestoreCaseRepository` for deployment. Firestore
+stores `cases/{case_id}` with `events/{event_id}` and `tasks/{task_id}`
+subcollections. State transitions and their accompanying events use a single
+transaction. Packet content lives in the Cloud Storage object, never in the
+Pub/Sub message or audit event.
 
 ### 5.2 State model
 
 ```mermaid
 stateDiagram-v2
-    [*] --> packet_validated
-    packet_validated --> specialist_checks
-    specialist_checks --> needs_teacher_review: confidence < 0.80
-    specialist_checks --> ready_for_teacher_approval: confidence >= 0.80
-    needs_teacher_review --> teacher_decision_recorded: teacher requests re-extraction
-    ready_for_teacher_approval --> teacher_decision_recorded: teacher approves or corrects
-    teacher_decision_recorded --> [*]
+    [*] --> QUEUED: stored packet and intake event
+    QUEUED --> PROCESSING: worker transaction claim
+    PROCESSING --> QUEUED: transient read or Vertex failure
+    PROCESSING --> AWAITING_TEACHER_REVIEW: confidence < 0.80
+    PROCESSING --> AWAITING_TEACHER_APPROVAL: confidence >= 0.80
+    AWAITING_TEACHER_REVIEW --> REEXTRACTION_REQUESTED: teacher requests re-extraction
+    AWAITING_TEACHER_APPROVAL --> EVIDENCE_APPROVED: teacher approves evidence
+    REEXTRACTION_REQUESTED --> [*]
+    EVIDENCE_APPROVED --> [*]
 
-    note right of needs_teacher_review
+    note right of AWAITING_TEACHER_REVIEW
       No automated finalization
     end note
 ```
@@ -272,10 +306,13 @@ The prototype has the following intentional controls:
 
 - Synthetic input only.
 - No code path finalizes a grade or modifies a learner record.
-- The Cloud Run demo does not contain `GEMINI_API_KEY`.
-- The optional live model path requires an explicit local environment key.
-- The review queue is intentionally volatile, avoiding persistence of demo
-  content.
+- Cloud Run receives Vertex configuration and application-default credentials;
+  it never receives `GEMINI_API_KEY`, `GOOGLE_API_KEY`, or a static
+  service-account key.
+- Cloud Storage stores only the synthetic packet, while Pub/Sub carries only a
+  case ID and the audit record holds only safe operational summaries.
+- The Firestore local fake exists only for test and demo reproducibility; the
+  deployment path uses durable Firestore records.
 
 These controls make it safe to demonstrate the product decision boundary.
 They are not a substitute for school-grade authorization, retention, data
@@ -337,10 +374,11 @@ receive authority to write grades, mutate database rows, or grant access.
 | Condition | Current behavior |
 | --- | --- |
 | Unsupported demo scenario | FastAPI returns `422`. |
-| Missing synthetic job | FastAPI returns `404`. |
-| Missing live model response | `run_synthetic_triage()` raises `RuntimeError`. |
-| Missing model credentials | The optional live path fails; the deterministic demo remains usable. |
-| Demo service restart | In-memory jobs are cleared. |
+| Missing case | FastAPI returns `404`; the worker returns `400` for an unknown message case. |
+| Invalid Pub/Sub envelope | Worker returns `400`; Pub/Sub treats it as invalid rather than retrying it. |
+| Missing Vertex result | The worker returns `500`, records `worker_retry_scheduled`, releases the case to `QUEUED`, and allows redelivery. |
+| Duplicate completed delivery | The worker makes no second Vertex call or specialist trace. |
+| Local demo restart | The in-memory demonstration adapter resets; deployed Firestore does not. |
 | Model uncertainty | The deterministic policy routes low confidence to teacher review. |
 
 ### 7.2 Target behavior
@@ -358,29 +396,30 @@ The production system should not fail open. Its failure policy should be:
 
 ## 8. Deployment and operations
 
-### 8.1 Hackathon deployment
+### 8.1 Hackathon deployment plan
 
-RubricOps is containerized with Python 3.12, FastAPI, Uvicorn, and Google ADK.
-It is built through Google Cloud Build into a dedicated Artifact Registry
-repository and deployed to Cloud Run in `asia-south1` under the isolated
-`neuraconcept-rubricops-2026` project.
+`scripts/provision-hackathon.sh` prepares the isolated
+`neuraconcept-rubricops-2026` project in `asia-south1`: required APIs, a
+uniform-access packet bucket, Firestore Native database, Pub/Sub topic, and
+three dedicated service identities. `scripts/deploy-hackathon.sh` source-builds
+two private Cloud Run services, then creates or updates an OIDC-authenticated
+Pub/Sub push subscription.
 
-The service has been configured as a private Cloud Run service because an
-organization policy prevents anonymous invokers. This is intentional and
-should not be changed merely to make a demo link public. The hackathon proof
-uses the public source, architecture diagram, Cloud deployment record, and
-demo video rather than exposing a model-backed endpoint.
+The deployment scripts accept `--dry-run`, which prints the exact resource
+commands without contacting Google Cloud. Until a live run is recorded in
+`deployment-proof.md`, those commands are deployment-ready implementation,
+not evidence that the upgraded service is live.
 
 ### 8.2 Operational boundaries
 
 | Topic | Prototype decision | Production direction |
 | --- | --- | --- |
-| Runtime state | In-memory process state. | Transactional GradeOwl database tables. |
-| Queueing | Direct request execution. | Existing background-job pattern or an approved durable queue. |
-| Model identity | Local opt-in `GEMINI_API_KEY` for synthetic verification. | Vertex AI through the existing AI service and workload identity. |
-| Object access | No external files. | Existing private GradeOwl storage with short-lived access. |
-| Logs | Container/runtime logs and synthetic event trace. | Redacted structured audit logging and metrics. |
-| Scale | Single small demonstration service. | Idempotent workers, bounded concurrency, and per-organization quotas. |
+| Runtime state | Firestore case, event, and task records; local fake only for tests. | GradeOwl-scoped transactional case records. |
+| Queueing | Pub/Sub case-ID dispatch to an idempotent private worker. | Existing background-job pattern or an approved durable queue. |
+| Model identity | Vertex AI application-default credentials using Gemini 3.7 Flash. | Existing AI-service and production workload-identity path. |
+| Object access | Uniform-access synthetic packet bucket. | Existing private GradeOwl storage with short-lived access. |
+| Logs | Redacted synthetic audit events and Cloud Run runtime logs. | Redacted structured audit logging and metrics. |
+| Scale | Private services capped at two instances. | Idempotent workers, bounded concurrency, and per-organization quotas. |
 
 ### 8.3 Observability target
 
@@ -401,19 +440,23 @@ not a substitute for an educational-validity study.
 
 ## 9. Testing and verification
 
-The prototype includes focused tests for:
+The checked-in suite includes focused tests for:
 
 - low-confidence routing to teacher review;
 - clear evidence remaining subject to teacher approval;
 - specialist topology in the ADK configuration;
 - bounded synthetic prompt construction; and
-- teacher-decision recording and unknown-job behavior.
+- teacher-decision task creation and validation;
+- case API composition and synthetic lifecycle trace;
+- Pub/Sub envelope validation; and
+- deployment-script dry runs, least-privilege roles, private services, and
+  authenticated push configuration.
 
-The live ADK check is a manual, synthetic-only integration run. It verifies
-that Gemini 3.5 Flash can execute the configured ADK topology without sending
-school data. Production verification must add integration tests that mock
-providers, authorization tests for every resource scope, idempotency tests,
-and end-to-end tests against disposable non-production infrastructure.
+Live verification remains a synthetic-only integration run. It must prove that
+Vertex Gemini 3.7 Flash can execute the configured ADK topology, Pub/Sub can
+reach the worker, and Firestore receives the safe audit records without
+sending school data. GradeOwl integration still needs authorization tests for
+every resource scope and an end-to-end run against disposable infrastructure.
 
 ## 10. Integration roadmap
 
@@ -484,24 +527,30 @@ RubricOps does not:
 ```text
 app/
   assessment.py      # deterministic assessment routing and event trace
-  agent.py           # Google ADK orchestrator and specialist definitions
-  adk_runtime.py     # opt-in Gemini/ADK synthetic execution path
-  jobs.py            # in-memory synthetic review queue and teacher decision
-  main.py            # FastAPI API and compact browser demo
+  agent.py           # Google ADK orchestration and specialist definitions
+  adk_runtime.py     # Vertex Gemini execution path
+  cloud.py           # Cloud Storage and Pub/Sub adapters
+  domain.py          # immutable case, event, task, and decision contracts
+  repository.py      # in-memory and Firestore case repositories
+  services.py        # intake, worker, and teacher-loop services
+  main.py            # FastAPI case API and browser demo
+  worker_main.py     # authenticated Pub/Sub worker endpoint
 docs/
   architecture.md    # this document
   demo-script.md     # four-minute recording plan
   demo-narration.txt # narration source for rendered demo video
 scripts/
   render-demo-video.sh
+  provision-hackathon.sh
+  deploy-hackathon.sh
 architecture.png     # submitted Devpost architecture diagram
 rubricops-ambiguous-trace.png # captured synthetic specialist trace
 ```
 
 ## 14. References within this repository
 
-- [README](../README.md) — local setup, live ADK verification, and Cloud Run
-  deployment command.
+- [README](../README.md) — reproducible setup and private deployment commands.
 - [Demo script](demo-script.md) — the intended four-minute walkthrough.
 - [ADK topology](../app/agent.py) — executable specialist configuration.
-- [Synthetic review queue](../app/jobs.py) — current teacher-decision behavior.
+- [Case services](../app/services.py) — executable intake, worker, and
+  teacher-decision behavior.
