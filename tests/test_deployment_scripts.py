@@ -43,6 +43,9 @@ def test_provision_dry_run_lists_durable_resources_and_least_privilege_grants():
     assert "storage buckets add-iam-policy-binding" in output
     assert "pubsub topics add-iam-policy-binding" in output
     assert "--public-access-prevention" in output
+    assert "firestore indexes composite create" in output
+    assert "field-path=status" in output
+    assert "field-path=created_at" in output
     assert not any(
         "projects add-iam-policy-binding" in line
         and ("roles/storage.object" in line or "roles/pubsub.publisher" in line)

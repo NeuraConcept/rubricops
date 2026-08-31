@@ -102,6 +102,38 @@ elif ! gcloud firestore databases describe "--database=(default)" "--project=${P
     --type=firestore-native "--project=${PROJECT_ID}" --quiet
 fi
 
+outbox_index_exists() {
+  gcloud firestore indexes composite list "--database=(default)" "--project=${PROJECT_ID}" --format=json | jq -e '
+    any(
+      .[];
+      .collectionGroup == "cases"
+      and .queryScope == "COLLECTION"
+      and ([.fields[] | select(.fieldPath != "__name__") | {fieldPath, order}] == [
+        {fieldPath: "status", order: "ASCENDING"},
+        {fieldPath: "created_at", order: "ASCENDING"}
+      ])
+    )
+  ' >/dev/null
+}
+
+if [[ "$DRY_RUN" -eq 1 ]]; then
+  run gcloud firestore indexes composite create \
+    "--database=(default)" \
+    --collection-group=cases \
+    --field-config=field-path=status,order=ascending \
+    --field-config=field-path=created_at,order=ascending \
+    "--project=${PROJECT_ID}" \
+    --quiet
+elif ! outbox_index_exists; then
+  run gcloud firestore indexes composite create \
+    "--database=(default)" \
+    --collection-group=cases \
+    --field-config=field-path=status,order=ascending \
+    --field-config=field-path=created_at,order=ascending \
+    "--project=${PROJECT_ID}" \
+    --quiet
+fi
+
 if [[ "$DRY_RUN" -eq 1 ]]; then
   run gcloud storage buckets describe "gs://${PACKET_BUCKET}" "--project=${PROJECT_ID}"
   run gcloud storage buckets create "gs://${PACKET_BUCKET}" "--location=${REGION}" "--project=${PROJECT_ID}"
