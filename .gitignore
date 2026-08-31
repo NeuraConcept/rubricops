@@ -6,3 +6,4 @@ __pycache__/
 rubricops-demo.png
 rubricops-thumbnail.png
 output/
+.worktrees/
