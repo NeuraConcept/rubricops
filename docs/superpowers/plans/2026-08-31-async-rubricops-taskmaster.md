@@ -142,8 +142,10 @@ git commit -m "feat: add durable RubricOps case contracts"
 **Interfaces:**
 - `CaseRepository.create_case(case) -> AssessmentCase`
 - `CaseRepository.get_case(case_id) -> AssessmentCase | None`
+- `CaseRepository.append_events(case_id, events) -> AssessmentCase`
 - `CaseRepository.claim_for_processing(case_id) -> bool`
 - `CaseRepository.complete_triage(case_id, status, next_action, events) -> AssessmentCase`
+- `CaseRepository.mark_dispatch_failed(case_id) -> AssessmentCase`
 - `CaseRepository.record_decision(case_id, decision, task) -> AssessmentCase`
 - `CaseRepository.get_timeline(case_id) -> tuple[list[AuditEvent], list[FollowUpTask]]`
 
@@ -189,10 +191,14 @@ class CaseRepository(Protocol):
         raise NotImplementedError
     def get_case(self, case_id: str) -> AssessmentCase | None:
         raise NotImplementedError
+    def append_events(self, case_id: str, events: list[AuditEvent]) -> AssessmentCase:
+        raise NotImplementedError
     def claim_for_processing(self, case_id: str) -> bool:
         raise NotImplementedError
     def complete_triage(self, case_id: str, status: str, next_action: str,
                         events: list[AuditEvent]) -> AssessmentCase:
+        raise NotImplementedError
+    def mark_dispatch_failed(self, case_id: str) -> AssessmentCase:
         raise NotImplementedError
     def record_decision(self, case_id: str, decision: TeacherDecision,
                         task: FollowUpTask) -> AssessmentCase:
@@ -201,11 +207,11 @@ class CaseRepository(Protocol):
         raise NotImplementedError
 ```
 
-The in-memory implementation uses `threading.Lock`. `claim_for_processing` changes only `QUEUED` to `PROCESSING`. `complete_triage` accepts only `PROCESSING` and appends events atomically.
+The in-memory implementation uses `threading.Lock`. `append_events` accepts an existing case and preserves its state. `claim_for_processing` changes only `QUEUED` to `PROCESSING`. `complete_triage` accepts only `PROCESSING` and appends events atomically. `mark_dispatch_failed` sets `FAILED` and `retry_dispatch`.
 
 - [ ] **Step 4: Implement the Firestore repository**
 
-Store `cases/{case_id}`, `cases/{case_id}/events/{event_id}`, and `cases/{case_id}/tasks/{task_id}`. Use a Firestore transaction for claim, triage completion, and decision recording. Each transaction validates its source status, updates `status`, `next_action`, `updated_at`, and `finalized=False`, then writes accompanying event and task documents. Read timeline entries in ascending timestamp order.
+Store `cases/{case_id}`, `cases/{case_id}/events/{event_id}`, and `cases/{case_id}/tasks/{task_id}`. Use a Firestore transaction for event appending, claim, dispatch failure, triage completion, and decision recording. Each transaction validates its source status, updates `status`, `next_action`, `updated_at`, and `finalized=False`, then writes accompanying event and task documents. Read timeline entries in ascending timestamp order.
 
 - [ ] **Step 5: Run repository tests**
 
