@@ -432,6 +432,11 @@ Google OIDC client ID. A caller sends its platform ID token in
 `Authorization` for the application verifier. The application uses only the
 verified teacher token subject for case ownership and decisions.
 
+The local `gcloud run services proxy` path uses `Authorization` for its own
+transport credential. It can therefore forward a verified teacher token in
+`X-Teacher-Authorization`; the API applies the same audience verification and
+rejects an absent or malformed fallback header.
+
 The deployment scripts accept `--dry-run`, which prints the exact resource
 commands without contacting Google Cloud. Until a live run is recorded in
 `deployment-proof.md`, those commands are deployment-ready implementation,

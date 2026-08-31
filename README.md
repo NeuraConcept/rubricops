@@ -104,6 +104,11 @@ teacher audience verifies the caller retained in the application
 `Authorization` header, so a teacher can never be confused with a worker or
 transport identity.
 
+For an authenticated local Cloud Run proxy test, the proxy reserves
+`Authorization` for transport IAM. Send the verified teacher token in
+`X-Teacher-Authorization: Bearer <token>` instead; RubricOps verifies that
+header with the same teacher audience and rejects malformed values.
+
 `global` is deliberately limited to this synthetic standalone demonstration.
 It does not change GradeOwl's production regional configuration or authorize
 RubricOps to receive school data.

@@ -2,9 +2,9 @@
 
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
@@ -48,15 +48,22 @@ class CaseRuntime:
 
 def get_teacher_principal(
     credentials: HTTPAuthorizationCredentials | None = Depends(teacher_bearer),
+    teacher_authorization: Annotated[str | None, Header(alias="X-Teacher-Authorization")] = None,
 ) -> TeacherPrincipal:
-    if credentials is None:
+    teacher_token = credentials.credentials if credentials is not None else None
+    if teacher_authorization is not None:
+        scheme, separator, header_token = teacher_authorization.partition(" ")
+        if scheme.lower() != "bearer" or not separator or not header_token:
+            raise HTTPException(status_code=401, detail="teacher identity token must use Bearer authentication")
+        teacher_token = header_token
+    if teacher_token is None:
         raise HTTPException(status_code=401, detail="teacher identity token is required")
     settings = Settings.from_env()
     teacher_audience = settings.teacher_audience or settings.api_audience
     if not teacher_audience:
         raise HTTPException(status_code=503, detail="teacher identity verification is not configured")
     try:
-        return GoogleOidcTeacherAuthenticator().authenticate(credentials.credentials, teacher_audience)
+        return GoogleOidcTeacherAuthenticator().authenticate(teacher_token, teacher_audience)
     except AuthenticationError as error:
         raise HTTPException(status_code=401, detail="teacher identity token is invalid") from error
 

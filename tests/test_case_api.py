@@ -55,6 +55,35 @@ def test_teacher_principal_uses_the_dedicated_teacher_token_audience(monkeypatch
     }
 
 
+def test_teacher_principal_uses_the_dedicated_header_when_transport_uses_authorization(monkeypatch):
+    settings = main_module.Settings(
+        project_id="rubricops-test",
+        packet_bucket="rubricops-test-packets",
+        triage_topic="rubricops-test-triage",
+        teacher_audience="rubricops-teacher-client.apps.googleusercontent.com",
+    )
+    captured: dict[str, str] = {}
+
+    class Authenticator:
+        def authenticate(self, token: str, audience: str) -> TeacherPrincipal:
+            captured["token"] = token
+            captured["audience"] = audience
+            return TeacherPrincipal(subject="teacher-subject", email="teacher@example.edu")
+
+    monkeypatch.setattr(main_module.Settings, "from_env", lambda: settings)
+    monkeypatch.setattr(main_module, "GoogleOidcTeacherAuthenticator", Authenticator)
+
+    main_module.get_teacher_principal(
+        HTTPAuthorizationCredentials(scheme="Bearer", credentials="transport-token"),
+        "Bearer teacher-token",
+    )
+
+    assert captured == {
+        "token": "teacher-token",
+        "audience": "rubricops-teacher-client.apps.googleusercontent.com",
+    }
+
+
 def test_teacher_decision_endpoint_returns_the_created_next_task():
     repository = InMemoryCaseRepository()
     repository.create_case(AssessmentCase.new("case-7", "gs://demo-packets/cases/case-7/input.json"))
