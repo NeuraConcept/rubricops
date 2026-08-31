@@ -119,7 +119,8 @@ The deployment scripts are checked in and dry-run tested. The observed private
 resource IDs and revisions, authenticated synthetic case, specialist trace,
 and teacher-created follow-up task are recorded in
 [`docs/deployment-proof.md`](docs/deployment-proof.md). A continuous demo
-recording remains the final submission artifact.
+recording remains the final submission artifact; the exact unedited recording
+runbook and narration are in [`docs/demo-script.md`](docs/demo-script.md).
 
 ## Competition disclosure
 
