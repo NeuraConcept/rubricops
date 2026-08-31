@@ -188,3 +188,16 @@ def test_synthetic_demo_case_shows_dispatch_trace_before_teacher_decision():
         "escalation_specialist",
         "orchestrator",
     ]
+
+
+def test_browser_homepage_exposes_the_full_synthetic_case_walkthrough():
+    """Catches a landing page that cannot demonstrate intake, trace, and teacher follow-up."""
+
+    page = main_module.index()
+
+    assert 'data-scenario="ambiguous"' in page
+    assert 'data-scenario="clear"' in page
+    assert "Specialist trace" in page
+    assert "Teacher decision" in page
+    assert "Follow-up task" in page
+    assert "/api/demo-cases/" in page

@@ -312,10 +312,278 @@ def create_demo_job(request: DemoRequest) -> dict[str, object]:
 @app.get("/", response_class=HTMLResponse)
 def index() -> str:
     return """<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>RubricOps | Teacher-supervised assessment operations</title>
-<style>body{font-family:system-ui,sans-serif;background:#07131f;color:#edf6ff;max-width:850px;margin:0 auto;padding:44px 24px}h1{font-size:3rem;margin-bottom:8px}.eyebrow{color:#85d6c7;text-transform:uppercase;letter-spacing:.1em}.card{background:#102537;border:1px solid #214459;border-radius:16px;padding:24px;margin-top:24px}button{background:#85d6c7;color:#07131f;border:0;border-radius:8px;font-weight:700;padding:12px 16px;margin-right:8px;cursor:pointer}pre{white-space:pre-wrap;background:#061019;padding:18px;border-radius:10px;min-height:110px}.note{color:#b9cad8}</style></head>
-<body><p class="eyebrow">All Things Agentic Hackathon · synthetic demo</p><h1>RubricOps</h1><p>Specialists turn ambiguous assessment packets into teacher-approved next actions.</p>
-<div class="card"><h2>Show the decision boundary</h2><p class="note">No student record is changed and no grade is finalized. The deployed workflow stores each synthetic packet, dispatches its case ID, and records a teacher decision with the next task.</p><pre id="output">The private Cloud Run API exposes /api/cases for synthetic packet intake.</pre></div>
-<div class="card"><h2>Why this is operational</h2><p>Cloud Storage retains the packet. Pub/Sub delivers the work. Firestore retains the case and audit timeline. The teacher decision creates the next task.</p></div>
-</body></html>"""
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RubricOps | Evidence-led assessment operations</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --ink: #eaf5f5;
+      --muted: #99b3b7;
+      --canvas: #061516;
+      --surface: #0d2426;
+      --surface-raised: #123136;
+      --line: #245056;
+      --mint: #87e8c3;
+      --mint-deep: #163b36;
+      --amber: #ffd07a;
+      --danger: #ff9f9f;
+      --radius: 18px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-width: 320px;
+      color: var(--ink);
+      background: radial-gradient(circle at 88% -8%, #1b4d49 0, transparent 34rem), var(--canvas);
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    button, textarea { font: inherit; }
+    button { cursor: pointer; }
+    button:disabled { cursor: not-allowed; opacity: .45; }
+    .shell { width: min(1180px, calc(100% - 40px)); margin: 0 auto; padding: 28px 0 52px; }
+    .topbar { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
+    .wordmark { font-weight: 800; letter-spacing: -.04em; font-size: 1.35rem; }
+    .wordmark span { color: var(--mint); }
+    .environment {
+      border: 1px solid #38665e;
+      color: var(--mint);
+      padding: 7px 10px;
+      border-radius: 999px;
+      text-transform: uppercase;
+      font-size: .72rem;
+      font-weight: 800;
+      letter-spacing: .08em;
+    }
+    .hero { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(240px, .7fr); gap: 28px; margin: 54px 0 32px; }
+    .eyebrow { color: var(--mint); font-size: .76rem; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; }
+    h1 { font-size: clamp(2.65rem, 6vw, 4.8rem); letter-spacing: -.07em; line-height: .94; margin: 12px 0 18px; max-width: 760px; }
+    h1 em { color: var(--mint); font-style: normal; }
+    .lede { color: var(--muted); font-size: 1.1rem; line-height: 1.65; max-width: 680px; margin: 0; }
+    .proof-card, .panel { border: 1px solid var(--line); border-radius: var(--radius); background: rgba(13, 36, 38, .86); }
+    .proof-card { padding: 22px; align-self: end; }
+    .proof-card p { color: var(--muted); line-height: 1.55; margin: 10px 0 0; }
+    .proof-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-top: 20px; }
+    .proof-grid div { background: #0a1d1f; border-radius: 10px; padding: 10px; }
+    .proof-grid strong { display: block; color: var(--mint); font-size: .84rem; }
+    .proof-grid small { color: var(--muted); font-size: .72rem; }
+    .workflow { display: grid; grid-template-columns: minmax(280px, .8fr) minmax(0, 1.2fr); gap: 18px; }
+    .panel { padding: 22px; }
+    .panel-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; margin-bottom: 18px; }
+    h2, h3, p { margin-top: 0; }
+    h2 { font-size: 1.1rem; letter-spacing: -.02em; margin-bottom: 5px; }
+    h3 { font-size: .94rem; margin-bottom: 8px; }
+    .subtle { color: var(--muted); font-size: .88rem; line-height: 1.45; margin-bottom: 0; }
+    .step { color: var(--mint); font-size: .74rem; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; }
+    .choice { display: grid; gap: 10px; margin-top: 18px; }
+    .scenario { text-align: left; color: var(--ink); background: #0a1e20; border: 1px solid #285157; border-radius: 13px; padding: 15px; }
+    .scenario:hover, .scenario:focus-visible { border-color: var(--mint); outline: none; background: #0e2b2d; }
+    .scenario strong { display: block; font-size: .92rem; margin-bottom: 4px; }
+    .scenario small { color: var(--muted); line-height: 1.4; }
+    .safety { border-top: 1px solid var(--line); color: var(--muted); font-size: .78rem; line-height: 1.5; margin-top: 22px; padding-top: 16px; }
+    .safety b { color: var(--amber); }
+    .case-summary { display: grid; grid-template-columns: 1fr auto; gap: 12px; align-items: start; background: #0a1d1f; border: 1px solid #1e454a; border-radius: 14px; padding: 16px; }
+    .case-label { color: var(--muted); font-size: .74rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+    .case-id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .76rem; overflow-wrap: anywhere; margin-top: 5px; }
+    .status { border: 1px solid #44665d; border-radius: 999px; color: var(--mint); font-size: .72rem; font-weight: 800; padding: 7px 9px; text-align: center; }
+    .status.pending { border-color: #6f5d36; color: var(--amber); }
+    .trace { display: grid; gap: 0; margin: 20px 0; }
+    .trace-item { display: grid; grid-template-columns: 12px 1fr; gap: 12px; min-height: 53px; }
+    .trace-item:not(:last-child) .rail { border-left: 1px solid #315a5c; }
+    .dot { display: block; width: 10px; height: 10px; border-radius: 50%; background: #396166; margin-top: 4px; margin-left: -5px; }
+    .trace-item.complete .dot { background: var(--mint); box-shadow: 0 0 0 4px rgba(135, 232, 195, .12); }
+    .trace-item strong { display: block; font-size: .84rem; }
+    .trace-item span { color: var(--muted); display: block; font-size: .78rem; line-height: 1.4; margin-top: 3px; }
+    .empty-trace { color: var(--muted); font-size: .88rem; line-height: 1.55; margin: 20px 0; }
+    .decision { border-top: 1px solid var(--line); padding-top: 19px; }
+    .decision-controls { display: grid; grid-template-columns: 1fr auto auto; gap: 8px; margin-top: 11px; }
+    textarea { min-height: 44px; resize: vertical; color: var(--ink); background: #07191a; border: 1px solid #315b5e; border-radius: 9px; padding: 11px; }
+    textarea:focus { border-color: var(--mint); outline: 2px solid rgba(135,232,195,.16); }
+    .action { border: 0; border-radius: 9px; color: #06201b; background: var(--mint); font-size: .82rem; font-weight: 800; padding: 0 12px; }
+    .action.secondary { color: var(--ink); background: var(--mint-deep); border: 1px solid #38675f; }
+    .next-task { display: none; margin-top: 14px; padding: 13px; color: #baf7de; background: #0d2a26; border: 1px solid #397664; border-radius: 10px; font-size: .85rem; line-height: 1.4; }
+    .next-task.visible { display: block; }
+    .notice { min-height: 22px; color: var(--muted); font-size: .82rem; margin: 12px 0 0; }
+    .notice.error { color: var(--danger); }
+    .footer-note { color: var(--muted); font-size: .78rem; line-height: 1.55; margin: 18px 2px 0; }
+    @media (max-width: 760px) {
+      .shell { width: min(100% - 28px, 1180px); padding-top: 18px; }
+      .hero, .workflow { grid-template-columns: 1fr; }
+      .hero { margin-top: 34px; }
+      .decision-controls { grid-template-columns: 1fr 1fr; }
+      .decision-controls textarea { grid-column: 1 / -1; }
+    }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div class="wordmark">Rubric<span>Ops</span></div>
+      <div class="environment">Synthetic demo</div>
+    </header>
+    <section class="hero">
+      <div>
+        <div class="eyebrow">Teacher-supervised assessment operations</div>
+        <h1>Make evidence <em>actionable</em>, not automatic.</h1>
+        <p class="lede">RubricOps turns uncertain assessment evidence into a durable case, exposes the specialist trace, and gives the teacher the final decision with a concrete next task.</p>
+      </div>
+      <aside class="proof-card" aria-label="Implementation proof">
+        <strong>Operational proof path</strong>
+        <p>Every synthetic case is designed to be traceable from intake through teacher follow-up.</p>
+        <div class="proof-grid">
+          <div><strong>Storage</strong><small>packet retained</small></div>
+          <div><strong>Pub/Sub</strong><small>work dispatched</small></div>
+          <div><strong>Firestore</strong><small>audit retained</small></div>
+          <div><strong>Vertex</strong><small>specialists traced</small></div>
+        </div>
+      </aside>
+    </section>
+    <section class="workflow" aria-label="Interactive synthetic workflow">
+      <section class="panel">
+        <div class="panel-header">
+          <div><div class="step">01 · intake</div><h2>Choose a synthetic packet</h2><p class="subtle">The scenario drives the same durable case contract used by the cloud path.</p></div>
+        </div>
+        <div class="choice">
+          <button class="scenario" type="button" data-scenario="ambiguous">
+            <strong>Ambiguous extraction · 47% confidence</strong>
+            <small>A questionable equals sign needs a teacher-directed re-extraction.</small>
+          </button>
+          <button class="scenario" type="button" data-scenario="clear">
+            <strong>Clear evidence · 98% confidence</strong>
+            <small>A teacher can approve the evidence and begin rubric review.</small>
+          </button>
+        </div>
+        <p class="safety"><b>Decision boundary:</b> this demo never finalizes a grade or changes a learner record.</p>
+      </section>
+      <section class="panel" aria-live="polite">
+        <div class="panel-header">
+          <div><div class="step">02–04 · trace and decide</div><h2>Case control room</h2><p class="subtle">Watch the stored operational trace, then close the loop as the teacher.</p></div>
+        </div>
+        <div class="case-summary">
+          <div><div class="case-label">Current case</div><div class="case-id" id="case-id">No case started</div></div>
+          <div class="status pending" id="case-status">Ready</div>
+        </div>
+        <h3 style="margin-top:20px">Specialist trace</h3>
+        <div class="trace" id="trace"><p class="empty-trace">Start a synthetic case to show intake, dispatch, specialist assessment, and the durable audit trail.</p></div>
+        <section class="decision">
+          <div class="step">Teacher decision</div>
+          <h3>Set the next task</h3>
+          <p class="subtle">Your note becomes a bounded audit event; the workflow remains non-finalizing.</p>
+          <div class="decision-controls">
+            <textarea id="teacher-note" maxlength="500" disabled aria-label="Teacher note">The evidence needs a second look.</textarea>
+            <button class="action secondary" id="reextract" type="button" disabled>Re-extract</button>
+            <button class="action" id="approve" type="button" disabled>Approve evidence</button>
+          </div>
+          <div class="next-task" id="next-task" role="status"></div>
+          <p class="notice" id="notice">The demo is ready.</p>
+        </section>
+      </section>
+    </section>
+    <p class="footer-note">Synthetic fixtures only. The production path uses private Cloud Run, Cloud Storage, Pub/Sub, Firestore, and Vertex AI; this screen never accepts student data.</p>
+  </main>
+  <script>
+    const state = { caseId: null, case: null };
+    const trace = document.querySelector('#trace');
+    const caseId = document.querySelector('#case-id');
+    const caseStatus = document.querySelector('#case-status');
+    const teacherNote = document.querySelector('#teacher-note');
+    const nextTask = document.querySelector('#next-task');
+    const notice = document.querySelector('#notice');
+    const decisionButtons = [document.querySelector('#reextract'), document.querySelector('#approve')];
+
+    function escapeHtml(value) {
+      return String(value).replace(/[&<>'"]/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[character]));
+    }
+
+    function setNotice(message, isError = false) {
+      notice.textContent = message;
+      notice.classList.toggle('error', isError);
+    }
+
+    function setDecisionEnabled(enabled) {
+      teacherNote.disabled = !enabled;
+      decisionButtons.forEach(button => { button.disabled = !enabled; });
+    }
+
+    function renderTrace(events) {
+      trace.innerHTML = events.map(event => `
+        <div class="trace-item complete">
+          <div class="rail"><span class="dot"></span></div>
+          <div><strong>${escapeHtml(event.actor.replaceAll('_', ' '))}</strong><span>${escapeHtml(event.summary)}</span></div>
+        </div>`).join('');
+    }
+
+    function renderCase(caseData) {
+      state.case = caseData;
+      state.caseId = caseData.case_id;
+      caseId.textContent = caseData.case_id;
+      caseStatus.textContent = caseData.status.replaceAll('_', ' ');
+      caseStatus.classList.remove('pending');
+      renderTrace(caseData.events);
+      setDecisionEnabled(caseData.status.startsWith('AWAITING_TEACHER'));
+    }
+
+    async function request(url, options) {
+      const response = await fetch(url, options);
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.detail?.message || body.detail || 'The workflow could not complete this request.');
+      return body;
+    }
+
+    async function startCase(scenario) {
+      nextTask.classList.remove('visible');
+      setDecisionEnabled(false);
+      caseStatus.textContent = 'Running';
+      caseStatus.classList.add('pending');
+      trace.innerHTML = '<p class="empty-trace">Creating a durable synthetic case and collecting the trace…</p>';
+      setNotice('Synthetic intake is running.');
+      try {
+        const caseData = await request(`/api/demo-cases/${scenario}`, { method: 'POST' });
+        renderCase(caseData);
+        teacherNote.value = scenario === 'ambiguous' ? 'The equals sign is unclear. Please re-extract this packet.' : 'The evidence is clear enough to begin rubric review.';
+        setNotice('Case is ready for a teacher decision.');
+      } catch (error) {
+        caseStatus.textContent = 'Error';
+        caseStatus.classList.add('pending');
+        trace.innerHTML = '<p class="empty-trace">The trace could not be loaded.</p>';
+        setNotice(error.message, true);
+      }
+    }
+
+    async function submitDecision(decision) {
+      if (!state.caseId) return;
+      const note = teacherNote.value.trim();
+      if (!note) {
+        setNotice('Enter a short teacher note before choosing the next task.', true);
+        teacherNote.focus();
+        return;
+      }
+      setDecisionEnabled(false);
+      setNotice('Recording the teacher decision and creating the next task.');
+      try {
+        const caseData = await request(`/api/demo-cases/${state.caseId}/teacher-decisions`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ decision, note })
+        });
+        renderCase(caseData);
+        const task = caseData.follow_up_task;
+        nextTask.textContent = `Follow-up task: ${task.task_type.replaceAll('_', ' ')} · ${task.summary}`;
+        nextTask.classList.add('visible');
+        setNotice('Teacher decision recorded. The case remains non-finalizing.');
+      } catch (error) {
+        setDecisionEnabled(true);
+        setNotice(error.message, true);
+      }
+    }
+
+    document.querySelectorAll('[data-scenario]').forEach(button => {
+      button.addEventListener('click', () => startCase(button.dataset.scenario));
+    });
+    document.querySelector('#reextract').addEventListener('click', () => submitDecision('request_reextraction'));
+    document.querySelector('#approve').addEventListener('click', () => submitDecision('approve_evidence'));
+  </script>
+</body>
+</html>"""
