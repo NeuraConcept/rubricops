@@ -1,3 +1,5 @@
+import logging
+
 import app.main as main_module
 import pytest
 from fastapi import HTTPException
@@ -201,6 +203,30 @@ def test_cloud_case_is_assigned_to_the_verified_intake_principal():
 
     assert response["status"] == "QUEUED"
     assert repository.get_case("case-owned").authorized_teacher_subject == "verified-subject"
+
+
+def test_cloud_intake_logs_an_internal_failure_without_exposing_it_to_the_teacher(caplog):
+    class FailingIntake:
+        def intake(self, *_: object) -> AssessmentCase:
+            raise RuntimeError("synthetic storage adapter failure")
+
+    runtime = CaseRuntime(
+        repository=InMemoryCaseRepository(),
+        intake=FailingIntake(),  # type: ignore[arg-type]
+        teacher_decisions=TeacherDecisionService(InMemoryCaseRepository()),
+    )
+    caplog.set_level(logging.ERROR, logger="app.main")
+
+    with pytest.raises(HTTPException) as error:
+        create_case(
+            CaseRequest(fixture_id="ambiguous"),
+            runtime,
+            TeacherPrincipal(subject="teacher", email="teacher@example.edu"),
+        )
+
+    assert error.value.status_code == 503
+    assert error.value.detail == "case dispatch failed"
+    assert "RubricOps intake failure" in caplog.text
 
 
 def test_cloud_runtime_composes_case_intake_and_teacher_decisions(monkeypatch):

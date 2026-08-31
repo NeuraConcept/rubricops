@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from functools import lru_cache
+import logging
 from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException
@@ -20,6 +21,7 @@ from app.services import CaseIntakeService, CaseWorkerService, DispatchError, Te
 
 app = FastAPI(title="RubricOps", version="0.2.0")
 teacher_bearer = HTTPBearer(auto_error=False)
+logger = logging.getLogger(__name__)
 
 
 class CaseRequest(BaseModel):
@@ -204,6 +206,7 @@ def create_case(
             detail={"message": "case dispatch is pending retry", "case_id": error.case_id},
         ) from error
     except Exception as error:
+        logger.exception("RubricOps intake failure")
         raise HTTPException(status_code=503, detail="case dispatch failed") from error
     return serialize_case(case, runtime.repository)
 
