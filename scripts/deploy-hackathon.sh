@@ -56,6 +56,17 @@ run gcloud run deploy "$API_SERVICE" \
   "--set-env-vars=${ENV_VARS}" \
   --quiet
 
+if [[ "$DRY_RUN" -eq 1 ]]; then
+  API_URL="https://rubricops-api-DRY-RUN.a.run.app"
+else
+  API_URL="$(gcloud run services describe "$API_SERVICE" "--project=${PROJECT_ID}" "--region=${REGION}" --format='value(status.url)')"
+fi
+run gcloud run services update "$API_SERVICE" \
+  "--project=${PROJECT_ID}" \
+  "--region=${REGION}" \
+  "--update-env-vars=RUBRICOPS_API_AUDIENCE=${API_URL}" \
+  --quiet
+
 run gcloud run deploy "$WORKER_SERVICE" \
   --source . \
   "--project=${PROJECT_ID}" \
@@ -119,12 +130,6 @@ configure_push_subscription() {
 }
 
 configure_push_subscription
-
-if [[ "$DRY_RUN" -eq 1 ]]; then
-  API_URL="https://rubricops-api-DRY-RUN.a.run.app"
-else
-  API_URL="$(gcloud run services describe "$API_SERVICE" "--project=${PROJECT_ID}" "--region=${REGION}" --format='value(status.url)')"
-fi
 
 echo "Private API: ${API_URL}"
 echo "Private worker: ${WORKER_URL}"

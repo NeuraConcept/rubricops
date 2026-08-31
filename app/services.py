@@ -12,6 +12,18 @@ from app.repository import CaseRepository, CaseStateError
 class DispatchError(RuntimeError):
     """Raised after a stored case could not be published to its worker topic."""
 
+    def __init__(self, case_id: str) -> None:
+        super().__init__(f"Unable to confirm dispatch for case {case_id}")
+        self.case_id = case_id
+
+
+class CaseInProgressError(RuntimeError):
+    """Raised so Pub/Sub redelivers instead of acknowledging an active case lease."""
+
+
+class TeacherAuthorizationError(CaseStateError):
+    """Raised when a principal is not assigned to the synthetic case."""
+
 
 class CaseIntakeService:
     """Stores a packet, creates durable state, then sends a minimal async message."""
@@ -29,11 +41,13 @@ class CaseIntakeService:
         self._case_id_factory = case_id_factory or (lambda: str(uuid4()))
         self.last_case_id: str | None = None
 
-    def intake(self, packet: AssessmentPacket) -> AssessmentCase:
+    def intake(self, packet: AssessmentPacket, teacher_subject: str = "synthetic-teacher") -> AssessmentCase:
         case_id = self._case_id_factory()
         self.last_case_id = case_id
         packet_uri = self._packet_store.write_packet(case_id, packet)
-        case = self.repository.create_case(AssessmentCase.new(case_id, packet_uri))
+        case = self.repository.create_case(
+            AssessmentCase.pending_dispatch(case_id, packet_uri, authorized_teacher_subject=teacher_subject)
+        )
         self.repository.append_events(
             case_id,
             [
@@ -45,23 +59,30 @@ class CaseIntakeService:
                 )
             ],
         )
+        return self.retry_dispatch(case.case_id)
+
+    def retry_dispatch(self, case_id: str) -> AssessmentCase:
+        case = self.repository.get_case(case_id)
+        if case is None:
+            raise CaseStateError(f"unknown case: {case_id}")
+        if case.status != "PUBLISH_PENDING":
+            return case
         try:
             message_id = self._publisher.publish(case_id)
         except Exception as error:
-            self.repository.mark_dispatch_failed(case_id)
-            raise DispatchError(f"Unable to dispatch case {case_id}") from error
-        self.repository.append_events(
-            case_id,
-            [
-                AuditEvent.create(
-                    case_id,
-                    "job_dispatched",
-                    "intake",
-                    f"Published case dispatch message {message_id}",
-                )
-            ],
-        )
-        return self.repository.get_case(case.case_id) or case
+            self.repository.append_events(
+                case_id,
+                [
+                    AuditEvent.create(
+                        case_id,
+                        "dispatch_unconfirmed",
+                        "intake",
+                        "Pub/Sub dispatch was not confirmed; case remains available for retry",
+                    )
+                ],
+            )
+            raise DispatchError(case_id) from error
+        return self.repository.confirm_dispatch(case_id, message_id)
 
 
 class CaseWorkerService:
@@ -82,7 +103,10 @@ class CaseWorkerService:
         if case is None:
             raise CaseStateError(f"unknown case: {case_id}")
         if not self._repository.claim_for_processing(case_id):
-            return case
+            current_case = self._repository.get_case(case_id)
+            if current_case is not None and current_case.status == "PROCESSING":
+                raise CaseInProgressError(f"case {case_id} is actively leased for processing")
+            return current_case or case
         self._repository.append_events(
             case_id,
             [
@@ -139,7 +163,13 @@ class TeacherDecisionService:
     def __init__(self, repository: CaseRepository) -> None:
         self._repository = repository
 
-    def decide(self, case_id: str, decision: str, note: str) -> tuple[AssessmentCase, FollowUpTask]:
+    def decide(
+        self,
+        case_id: str,
+        decision: str,
+        note: str,
+        teacher_subject: str = "synthetic-teacher",
+    ) -> tuple[AssessmentCase, FollowUpTask]:
         if decision not in self._DECISION_TASKS:
             raise ValueError("decision must be request_reextraction or approve_evidence")
         normalized_note = note.strip()
@@ -147,8 +177,13 @@ class TeacherDecisionService:
             raise ValueError("teacher note is required")
         if len(normalized_note) > 500:
             raise ValueError("teacher note must contain at most 500 characters")
+        case = self._repository.get_case(case_id)
+        if case is None:
+            raise CaseStateError(f"unknown case: {case_id}")
+        if case.authorized_teacher_subject != teacher_subject:
+            raise TeacherAuthorizationError(f"teacher is not authorized for case {case_id}")
         task_type, summary = self._DECISION_TASKS[decision]
-        teacher_decision = TeacherDecision.create(decision, normalized_note)
+        teacher_decision = TeacherDecision.create(decision, normalized_note, teacher_subject)
         task = FollowUpTask.new(case_id, task_type, summary)
         case = self._repository.record_decision(case_id, teacher_decision, task)
         return case, task

@@ -61,6 +61,25 @@ grant_project_role() {
     --quiet
 }
 
+grant_bucket_role() {
+  local principal="$1"
+  local role="$2"
+  run gcloud storage buckets add-iam-policy-binding "gs://${PACKET_BUCKET}" \
+    "--member=serviceAccount:${principal}" \
+    "--role=${role}" \
+    "--project=${PROJECT_ID}"
+}
+
+grant_topic_role() {
+  local principal="$1"
+  local role="$2"
+  run gcloud pubsub topics add-iam-policy-binding "$TOPIC" \
+    "--member=serviceAccount:${principal}" \
+    "--role=${role}" \
+    "--project=${PROJECT_ID}" \
+    --quiet
+}
+
 run gcloud services enable \
   run.googleapis.com \
   cloudbuild.googleapis.com \
@@ -84,11 +103,13 @@ fi
 if [[ "$DRY_RUN" -eq 1 ]]; then
   run gcloud storage buckets describe "gs://${PACKET_BUCKET}" "--project=${PROJECT_ID}"
   run gcloud storage buckets create "gs://${PACKET_BUCKET}" "--location=${REGION}" "--project=${PROJECT_ID}"
-  run gcloud storage buckets update "gs://${PACKET_BUCKET}" --uniform-bucket-level-access "--project=${PROJECT_ID}"
 elif ! gcloud storage buckets describe "gs://${PACKET_BUCKET}" "--project=${PROJECT_ID}" >/dev/null 2>&1; then
   run gcloud storage buckets create "gs://${PACKET_BUCKET}" "--location=${REGION}" "--project=${PROJECT_ID}"
-  run gcloud storage buckets update "gs://${PACKET_BUCKET}" --uniform-bucket-level-access "--project=${PROJECT_ID}"
 fi
+run gcloud storage buckets update "gs://${PACKET_BUCKET}" \
+  --uniform-bucket-level-access \
+  --public-access-prevention \
+  "--project=${PROJECT_ID}"
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
   run gcloud pubsub topics describe "$TOPIC" "--project=${PROJECT_ID}"
@@ -101,10 +122,10 @@ ensure_service_account "rubricops-api" "$API_SA" "RubricOps intake API"
 ensure_service_account "rubricops-worker" "$WORKER_SA" "RubricOps triage worker"
 ensure_service_account "rubricops-pubsub-invoker" "$PUSH_SA" "RubricOps Pub/Sub push invoker"
 
-grant_project_role "$API_SA" "roles/storage.objectCreator"
-grant_project_role "$API_SA" "roles/pubsub.publisher"
+grant_bucket_role "$API_SA" "roles/storage.objectCreator"
+grant_topic_role "$API_SA" "roles/pubsub.publisher"
 grant_project_role "$API_SA" "roles/datastore.user"
-grant_project_role "$WORKER_SA" "roles/storage.objectViewer"
+grant_bucket_role "$WORKER_SA" "roles/storage.objectViewer"
 grant_project_role "$WORKER_SA" "roles/datastore.user"
 grant_project_role "$WORKER_SA" "roles/aiplatform.user"
 

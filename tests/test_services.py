@@ -3,7 +3,13 @@ import pytest
 from app.assessment import AssessmentPacket
 from app.domain import AssessmentCase
 from app.repository import InMemoryCaseRepository
-from app.services import CaseIntakeService, CaseWorkerService, DispatchError, TeacherDecisionService
+from app.services import (
+    CaseIntakeService,
+    CaseWorkerService,
+    DispatchError,
+    TeacherAuthorizationError,
+    TeacherDecisionService,
+)
 
 
 def ambiguous_packet() -> AssessmentPacket:
@@ -44,6 +50,17 @@ class FailingPublisher:
         raise RuntimeError("Pub/Sub is unavailable")
 
 
+class FailOncePublisher:
+    def __init__(self) -> None:
+        self.case_ids: list[str] = []
+
+    def publish(self, case_id: str) -> str:
+        self.case_ids.append(case_id)
+        if len(self.case_ids) == 1:
+            raise RuntimeError("Pub/Sub response timed out")
+        return "message-2"
+
+
 def test_intake_stores_packet_creates_case_and_publishes_case_id():
     repository = InMemoryCaseRepository()
     packets = FakePacketStore()
@@ -61,7 +78,7 @@ def test_intake_stores_packet_creates_case_and_publishes_case_id():
     assert all("Solve" not in event.summary for event in events)
 
 
-def test_publish_failure_records_dispatch_failure_without_losing_case():
+def test_publish_failure_keeps_a_case_in_the_durable_dispatch_outbox():
     repository = InMemoryCaseRepository()
     service = CaseIntakeService(
         repository,
@@ -75,9 +92,35 @@ def test_publish_failure_records_dispatch_failure_without_losing_case():
 
     case = repository.get_case("case-2")
     events, _ = repository.get_timeline("case-2")
-    assert case.status == "FAILED"
+    assert case.status == "PUBLISH_PENDING"
     assert case.next_action == "retry_dispatch"
-    assert events[-1].event_type == "dispatch_failed"
+    assert events[-1].event_type == "dispatch_unconfirmed"
+
+
+def test_retry_dispatch_confirms_a_pending_outbox_case_without_creating_another_case():
+    repository = InMemoryCaseRepository()
+    publisher = FailOncePublisher()
+    service = CaseIntakeService(
+        repository,
+        FakePacketStore(),
+        publisher,
+        case_id_factory=lambda: "case-retry-dispatch",
+    )
+
+    with pytest.raises(DispatchError):
+        service.intake(ambiguous_packet())
+
+    queued = service.retry_dispatch("case-retry-dispatch")
+
+    events, _ = repository.get_timeline("case-retry-dispatch")
+    assert queued.status == "QUEUED"
+    assert queued.next_action == "triage_packet"
+    assert publisher.case_ids == ["case-retry-dispatch", "case-retry-dispatch"]
+    assert [event.event_type for event in events] == [
+        "intake_accepted",
+        "dispatch_unconfirmed",
+        "job_dispatched",
+    ]
 
 
 def test_worker_completes_ambiguous_case_with_safe_escalation():
@@ -114,6 +157,40 @@ def test_worker_ignores_a_duplicate_delivery_after_case_completion():
 
     assert repeated.status == "AWAITING_TEACHER_REVIEW"
     assert calls == ["called"]
+
+
+def test_worker_rejects_a_second_delivery_while_the_case_is_actively_leased():
+    """Catches a concurrent delivery that would be acknowledged while work is in flight."""
+
+    repository = InMemoryCaseRepository()
+    packets = FakePacketStore()
+    packet_uri = packets.write_packet("case-lease", ambiguous_packet())
+    repository.create_case(AssessmentCase.new("case-lease", packet_uri))
+    assert repository.claim_for_processing("case-lease") is True
+    service = CaseWorkerService(repository, packets, triage_runner=lambda _: "triage complete")
+
+    with pytest.raises(Exception) as active_lease_error:
+        service.process("case-lease")
+    assert type(active_lease_error.value).__name__ == "CaseInProgressError"
+
+
+def test_worker_reclaims_a_case_after_its_processing_lease_expires():
+    """Catches a crash-after-claim state that a later Pub/Sub delivery cannot recover."""
+
+    observed_time = "2026-08-31T00:00:00Z"
+    repository = InMemoryCaseRepository(clock=lambda: observed_time)
+    packets = FakePacketStore()
+    packet_uri = packets.write_packet("case-expired-lease", ambiguous_packet())
+    repository.create_case(AssessmentCase.new("case-expired-lease", packet_uri))
+    assert repository.claim_for_processing("case-expired-lease") is True
+    service = CaseWorkerService(repository, packets, triage_runner=lambda _: "triage complete")
+
+    observed_time = "2026-08-31T00:02:01Z"
+    completed = service.process("case-expired-lease")
+
+    events, _ = repository.get_timeline("case-expired-lease")
+    assert completed.status == "AWAITING_TEACHER_REVIEW"
+    assert [event.event_type for event in events].count("processing_lease_reclaimed") == 1
 
 
 def test_worker_requeues_a_case_when_vertex_triage_has_a_transient_failure():
@@ -159,6 +236,7 @@ def test_reextraction_decision_creates_a_durable_follow_up_task():
         "case-5",
         "request_reextraction",
         "The scanned equals sign is unclear.",
+        teacher_subject="synthetic-teacher",
     )
 
     events, tasks = repository.get_timeline("case-5")
@@ -171,6 +249,7 @@ def test_reextraction_decision_creates_a_durable_follow_up_task():
         "teacher_decision_recorded",
         "follow_up_task_created",
     ]
+    assert events[-2].actor == "teacher:synthetic-teacher"
 
 
 def test_evidence_approval_creates_a_rubric_review_task():
@@ -188,3 +267,18 @@ def test_evidence_approval_creates_a_rubric_review_task():
     assert case.status == "EVIDENCE_APPROVED"
     assert case.finalized is False
     assert task.task_type == "BEGIN_RUBRIC_REVIEW"
+
+
+def test_teacher_cannot_decide_a_case_assigned_to_a_different_principal():
+    repository = InMemoryCaseRepository()
+    repository.create_case(AssessmentCase.new("case-private", "gs://synthetic/case-private/input.json"))
+    assert repository.claim_for_processing("case-private") is True
+    repository.complete_triage("case-private", "AWAITING_TEACHER_REVIEW", "review_extraction", [])
+
+    with pytest.raises(TeacherAuthorizationError, match="not authorized"):
+        TeacherDecisionService(repository).decide(
+            "case-private",
+            "request_reextraction",
+            "The scan is unclear.",
+            teacher_subject="another-subject",
+        )

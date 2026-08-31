@@ -54,7 +54,7 @@ the target controls in this document are implemented and approved.
 flowchart LR
     U[Teacher / judge] --> API[Private Cloud Run intake API]
     API --> CS[Cloud Storage packet]
-    API --> FS[(Firestore case + audit)]
+    API --> FS[(Firestore PUBLISH_PENDING case + audit)]
     API --> PS[Pub/Sub case ID]
     PS -->|OIDC push| W[Private Cloud Run worker]
     W --> CS
@@ -104,14 +104,15 @@ Vertex identity path.
 
 | Component | Location | Responsibility | Boundary |
 | --- | --- | --- | --- |
-| Intake API | `app/main.py` | Stores an explicitly supplied synthetic packet, creates a case, and publishes its case ID. | Cloud runtime is private; local demo uses in-memory adapters. |
+| Intake API | `app/main.py` | Selects a committed synthetic fixture, verifies the caller, creates a case assigned to that principal, and publishes its case ID. | Cloud runtime is private; local demo uses in-memory adapters. |
 | Packet and queue adapters | `app/cloud.py` | Writes immutable packet JSON and publishes only `{"case_id": "..."}`. | No raw packet text enters Pub/Sub. |
 | Case repository | `app/repository.py` | Maintains Firestore `cases`, `events`, and `tasks` records through state-checked transitions. | The local adapter is only for reproducible tests and demo. |
 | Deterministic policy | `app/assessment.py` | Produces a reproducible specialist trace and bounded next action. | It routes evidence; it never derives a grade. |
 | ADK topology | `app/agent.py` | Defines the triage parent and three bounded specialists. | No model response is retained in the audit log. |
 | Vertex runtime | `app/adk_runtime.py` | Uses application-default credentials and Vertex Gemini 3.7 Flash for a synthetic triage call. | A failed call releases its case for Pub/Sub redelivery. |
 | Worker endpoint | `app/worker_main.py` | Receives authenticated Pub/Sub push, claims an idempotent case, and stores the safe trace. | Cloud Run IAM is the external authorization boundary. |
-| Teacher decision service | `app/services.py` | Turns a teacher decision into a state transition and an open next task. | Only two explicit decisions are accepted. |
+| Teacher decision service | `app/services.py` | Turns an assigned teacher's decision into a state transition and an open next task. | Only two explicit decisions are accepted. |
+| Teacher authentication | `app/auth.py` | Verifies a Google OIDC token for the Cloud Run API audience and exposes a stable principal subject. | Local demo uses the fixed synthetic teacher identity. |
 | Container | `Dockerfile` | Packages the API and worker entry points for Cloud Run source builds. | Cloud configuration is supplied at deployment, never embedded. |
 
 ### 4.2 Specialist topology
@@ -155,8 +156,9 @@ sequenceDiagram
 
     B->>A: POST /api/cases synthetic packet
     A->>S: write cases/{case_id}/input.json
-    A->>F: create QUEUED case + intake event
+    A->>F: create PUBLISH_PENDING case + intake event
     A->>P: publish {case_id}
+    A->>F: confirm QUEUED case + dispatch event
     P->>W: OIDC-authenticated push
     W->>F: transactionally claim PROCESSING
     W->>S: read packet
@@ -181,7 +183,8 @@ Both remain `finalized=false`.
 | Endpoint | Purpose | Key response fields | Failure behavior |
 | --- | --- | --- | --- |
 | `GET /health` | Process health probe. | `status` | Intended for runtime health checks. |
-| `POST /api/cases` | Creates a durable case from an explicitly supplied synthetic packet. | `case_id`, `status`, `packet_uri`, `events` | `503` if durable intake or Pub/Sub dispatch fails. |
+| `POST /api/cases` | Creates a durable case from a committed synthetic fixture ID. | `case_id`, `status`, `packet_uri`, `events` | `401` for an invalid OIDC identity; `503` returns the pending `case_id` if dispatch is unconfirmed. |
+| `POST /api/cases/{case_id}/dispatch` | Retries a durable `PUBLISH_PENDING` outbox case. | Updated case and dispatch event. | `404` for an unknown case; safe no-op after it has moved beyond dispatch. |
 | `POST /api/demo-cases/{scenario}` | Runs the committed local synthetic fixture through the same case contract. | Full non-finalizing case trace. | `422` for a scenario other than `ambiguous` or `clear`. |
 | `GET /api/cases/{case_id}` | Retrieves a durable case. | Case, safe events, and open tasks. | `404` for an unknown case. |
 | `GET /api/cases/{case_id}/timeline` | Retrieves a case and its complete safe audit timeline. | Case, events, and open tasks. | `404` for an unknown case. |
@@ -210,6 +213,8 @@ AssessmentCase
   status: str
   next_action: str
   finalized: bool
+  authorized_teacher_subject: immutable Google OIDC subject
+  lease_expires_at: optional processing lease timestamp
   created_at, updated_at
 
 AuditEvent
@@ -231,6 +236,7 @@ FollowUpTask
 TeacherDecision
   decision: request_reextraction | approve_evidence
   note: bounded teacher text (maximum 500 characters)
+  teacher_subject: immutable authenticated principal
   decided_at: timestamp
 ```
 
@@ -245,9 +251,13 @@ Pub/Sub message or audit event.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> QUEUED: stored packet and intake event
+    [*] --> PUBLISH_PENDING: stored packet and intake event
+    PUBLISH_PENDING --> QUEUED: confirmed Pub/Sub publish
+    PUBLISH_PENDING --> PUBLISH_PENDING: unconfirmed publish; retry dispatch
     QUEUED --> PROCESSING: worker transaction claim
     PROCESSING --> QUEUED: transient read or Vertex failure
+    PROCESSING --> PROCESSING: active lease returns a retryable response
+    PROCESSING --> PROCESSING: expired lease is reclaimed by redelivery
     PROCESSING --> AWAITING_TEACHER_REVIEW: confidence < 0.80
     PROCESSING --> AWAITING_TEACHER_APPROVAL: confidence >= 0.80
     AWAITING_TEACHER_REVIEW --> REEXTRACTION_REQUESTED: teacher requests re-extraction
@@ -311,6 +321,9 @@ The prototype has the following intentional controls:
   service-account key.
 - Cloud Storage stores only the synthetic packet, while Pub/Sub carries only a
   case ID and the audit record holds only safe operational summaries.
+- Cloud intake accepts only the committed synthetic catalogue and verifies
+  Google OIDC identity before assigning a case to that principal. A decision
+  is rejected if its identity does not match the case assignment.
 - The Firestore local fake exists only for test and demo reproducibility; the
   deployment path uses durable Firestore records.
 
@@ -376,7 +389,10 @@ receive authority to write grades, mutate database rows, or grant access.
 | Unsupported demo scenario | FastAPI returns `422`. |
 | Missing case | FastAPI returns `404`; the worker returns `400` for an unknown message case. |
 | Invalid Pub/Sub envelope | Worker returns `400`; Pub/Sub treats it as invalid rather than retrying it. |
+| Unconfirmed Pub/Sub publish | Case remains in `PUBLISH_PENDING` with a durable event and can be retried without creating another case. |
+| Active processing lease | The worker returns `500` so Pub/Sub redelivers instead of acknowledging concurrent work. |
 | Missing Vertex result | The worker returns `500`, records `worker_retry_scheduled`, releases the case to `QUEUED`, and allows redelivery. |
+| Worker crash after claim | A redelivery reclaims the case only after its 120-second lease expires. |
 | Duplicate completed delivery | The worker makes no second Vertex call or specialist trace. |
 | Local demo restart | The in-memory demonstration adapter resets; deployed Firestore does not. |
 | Model uncertainty | The deterministic policy routes low confidence to teacher review. |
@@ -404,6 +420,12 @@ uniform-access packet bucket, Firestore Native database, Pub/Sub topic, and
 three dedicated service identities. `scripts/deploy-hackathon.sh` source-builds
 two private Cloud Run services, then creates or updates an OIDC-authenticated
 Pub/Sub push subscription.
+
+The API is first deployed privately, then its observed Cloud Run URL is set as
+`RUBRICOPS_API_AUDIENCE`. Teacher actions use that audience to verify their
+Google OIDC identity. A caller that sends its platform token in
+`X-Serverless-Authorization` can keep its `Authorization` token available to
+the application verifier.
 
 The deployment scripts accept `--dry-run`, which prints the exact resource
 commands without contacting Google Cloud. Until a live run is recorded in
@@ -447,6 +469,7 @@ The checked-in suite includes focused tests for:
 - specialist topology in the ADK configuration;
 - bounded synthetic prompt construction; and
 - teacher-decision task creation and validation;
+- verified OIDC principal extraction and case-assigned decision enforcement;
 - case API composition and synthetic lifecycle trace;
 - Pub/Sub envelope validation; and
 - deployment-script dry runs, least-privilege roles, private services, and

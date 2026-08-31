@@ -6,27 +6,27 @@ from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
 from app.assessment import AssessmentPacket
+from app.auth import AuthenticationError, GoogleOidcTeacherAuthenticator, TeacherPrincipal
 from app.cloud import GoogleCloudStoragePacketStore, GooglePubSubCasePublisher
 from app.config import Settings
 from app.domain import AssessmentCase, FollowUpTask
 from app.jobs import AssessmentJob, AssessmentJobStore
 from app.repository import CaseRepository, CaseStateError, FirestoreCaseRepository, InMemoryCaseRepository
-from app.services import CaseIntakeService, CaseWorkerService, TeacherDecisionService
+from app.services import CaseIntakeService, CaseWorkerService, DispatchError, TeacherDecisionService
 
 app = FastAPI(title="RubricOps", version="0.2.0")
+teacher_bearer = HTTPBearer(auto_error=False)
 
 
 class CaseRequest(BaseModel):
-    question: str = Field(min_length=1, max_length=5000)
-    expected_answer: str = Field(min_length=1, max_length=5000)
-    student_answer: str = Field(min_length=1, max_length=5000)
-    extraction_confidence: float = Field(ge=0, le=1)
+    fixture_id: Literal["ambiguous", "clear"]
 
     def packet(self) -> AssessmentPacket:
-        return AssessmentPacket(**self.model_dump())
+        return demo_packet(self.fixture_id)
 
 
 class DemoRequest(BaseModel):
@@ -44,6 +44,20 @@ class CaseRuntime:
     teacher_decisions: TeacherDecisionService
     intake: CaseIntakeService | None = None
     worker: CaseWorkerService | None = None
+
+
+def get_teacher_principal(
+    credentials: HTTPAuthorizationCredentials | None = Depends(teacher_bearer),
+) -> TeacherPrincipal:
+    if credentials is None:
+        raise HTTPException(status_code=401, detail="teacher identity token is required")
+    settings = Settings.from_env()
+    if not settings.api_audience:
+        raise HTTPException(status_code=503, detail="teacher identity verification is not configured")
+    try:
+        return GoogleOidcTeacherAuthenticator().authenticate(credentials.credentials, settings.api_audience)
+    except AuthenticationError as error:
+        raise HTTPException(status_code=401, detail="teacher identity token is invalid") from error
 
 
 class DemoPacketStore:
@@ -150,13 +164,41 @@ def health() -> dict[str, str]:
 
 
 @app.post("/api/cases")
-def create_case(request: CaseRequest, runtime: CaseRuntime = Depends(get_cloud_runtime)) -> dict[str, object]:
+def create_case(
+    request: CaseRequest,
+    runtime: CaseRuntime = Depends(get_cloud_runtime),
+    teacher: TeacherPrincipal = Depends(get_teacher_principal),
+) -> dict[str, object]:
     if runtime.intake is None:
         raise HTTPException(status_code=503, detail="case intake is unavailable")
     try:
-        case = runtime.intake.intake(request.packet())
+        case = runtime.intake.intake(request.packet(), teacher.subject)
+    except DispatchError as error:
+        raise HTTPException(
+            status_code=503,
+            detail={"message": "case dispatch is pending retry", "case_id": error.case_id},
+        ) from error
     except Exception as error:
         raise HTTPException(status_code=503, detail="case dispatch failed") from error
+    return serialize_case(case, runtime.repository)
+
+
+@app.post("/api/cases/{case_id}/dispatch")
+def retry_case_dispatch(
+    case_id: str,
+    runtime: CaseRuntime = Depends(get_cloud_runtime),
+) -> dict[str, object]:
+    if runtime.intake is None:
+        raise HTTPException(status_code=503, detail="case intake is unavailable")
+    try:
+        case = runtime.intake.retry_dispatch(case_id)
+    except CaseStateError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except DispatchError as error:
+        raise HTTPException(
+            status_code=503,
+            detail={"message": "case dispatch is pending retry", "case_id": error.case_id},
+        ) from error
     return serialize_case(case, runtime.repository)
 
 
@@ -186,9 +228,15 @@ def record_teacher_decision(
     case_id: str,
     request: TeacherDecisionRequest,
     runtime: CaseRuntime = Depends(get_cloud_runtime),
+    teacher: TeacherPrincipal = Depends(get_teacher_principal),
 ) -> dict[str, object]:
     try:
-        case, task = runtime.teacher_decisions.decide(case_id, request.decision, request.note)
+        case, task = runtime.teacher_decisions.decide(
+            case_id,
+            request.decision,
+            request.note,
+            teacher_subject=teacher.subject,
+        )
     except CaseStateError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except ValueError as error:
@@ -203,7 +251,21 @@ def record_demo_teacher_decision(
     case_id: str,
     request: TeacherDecisionRequest,
 ) -> dict[str, object]:
-    return record_teacher_decision(case_id, request, get_demo_runtime())
+    runtime = get_demo_runtime()
+    try:
+        case, task = runtime.teacher_decisions.decide(
+            case_id,
+            request.decision,
+            request.note,
+            teacher_subject="synthetic-teacher",
+        )
+    except CaseStateError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    response = serialize_case(case, runtime.repository)
+    response["follow_up_task"] = serialize_follow_up_task(task)
+    return response
 
 
 job_store = AssessmentJobStore()

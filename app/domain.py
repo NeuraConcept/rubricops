@@ -18,9 +18,16 @@ class AssessmentCase:
     finalized: bool
     created_at: str
     updated_at: str
+    lease_expires_at: str | None
+    authorized_teacher_subject: str
 
     @classmethod
-    def new(cls, case_id: str, packet_uri: str) -> "AssessmentCase":
+    def new(
+        cls,
+        case_id: str,
+        packet_uri: str,
+        authorized_teacher_subject: str = "synthetic-teacher",
+    ) -> "AssessmentCase":
         timestamp = utc_now()
         return cls(
             case_id=case_id,
@@ -30,6 +37,28 @@ class AssessmentCase:
             finalized=False,
             created_at=timestamp,
             updated_at=timestamp,
+            lease_expires_at=None,
+            authorized_teacher_subject=authorized_teacher_subject,
+        )
+
+    @classmethod
+    def pending_dispatch(
+        cls,
+        case_id: str,
+        packet_uri: str,
+        authorized_teacher_subject: str = "synthetic-teacher",
+    ) -> "AssessmentCase":
+        timestamp = utc_now()
+        return cls(
+            case_id=case_id,
+            packet_uri=packet_uri,
+            status="PUBLISH_PENDING",
+            next_action="retry_dispatch",
+            finalized=False,
+            created_at=timestamp,
+            updated_at=timestamp,
+            lease_expires_at=None,
+            authorized_teacher_subject=authorized_teacher_subject,
         )
 
     def to_document(self) -> dict[str, object]:
@@ -45,6 +74,8 @@ class AssessmentCase:
             finalized=bool(document["finalized"]),
             created_at=str(document["created_at"]),
             updated_at=str(document["updated_at"]),
+            lease_expires_at=str(document["lease_expires_at"]) if document.get("lease_expires_at") else None,
+            authorized_teacher_subject=str(document.get("authorized_teacher_subject", "synthetic-teacher")),
         )
 
 
@@ -123,10 +154,11 @@ class TeacherDecision:
     decision: str
     note: str
     decided_at: str
+    teacher_subject: str
 
     @classmethod
-    def create(cls, decision: str, note: str) -> "TeacherDecision":
-        return cls(decision=decision, note=note, decided_at=utc_now())
+    def create(cls, decision: str, note: str, teacher_subject: str = "synthetic-teacher") -> "TeacherDecision":
+        return cls(decision=decision, note=note, decided_at=utc_now(), teacher_subject=teacher_subject)
 
     def to_document(self) -> dict[str, object]:
         return {"schema_version": 1, **asdict(self)}
@@ -137,4 +169,5 @@ class TeacherDecision:
             decision=str(document["decision"]),
             note=str(document["note"]),
             decided_at=str(document["decided_at"]),
+            teacher_subject=str(document.get("teacher_subject", "synthetic-teacher")),
         )

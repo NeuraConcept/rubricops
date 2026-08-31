@@ -10,7 +10,7 @@ finalizes a grade, alters a learner record, or processes real student data.
 ```text
 synthetic packet
   -> Cloud Storage object
-  -> Firestore case + intake audit event
+  -> Firestore `PUBLISH_PENDING` case + intake audit event
   -> Pub/Sub message containing only the case ID
   -> private Cloud Run worker
   -> Google ADK orchestrator on Vertex AI Gemini 3.7 Flash
@@ -23,6 +23,12 @@ The policy outcome is deterministic and intentionally non-finalizing. The
 Vertex run is a bounded specialist operation whose response is not saved; the
 audit trail contains only short safe summaries, actor names, timestamps, and
 case IDs.
+
+Cloud intake accepts only a committed fixture ID (`ambiguous` or `clear`), not
+caller-supplied question or response text. Teacher decisions require a
+verified Google OIDC identity, and each case is assigned to the principal that
+created it. The audit event records the immutable Google subject, not a
+browser-provided display name.
 
 ## Reproducible testing
 
@@ -48,6 +54,12 @@ The local API exposes two deterministic fixtures:
 The compatibility endpoint `POST /api/demo-job` deliberately returns `410` so
 the older ephemeral workflow cannot be confused with the durable case flow.
 
+If a Pub/Sub publish cannot be confirmed, the case remains
+`PUBLISH_PENDING`, records `dispatch_unconfirmed`, and can be retried through
+`POST /api/cases/{case_id}/dispatch`. The worker handles duplicate delivery,
+releases transient failures to `QUEUED`, and reclaims only an expired
+processing lease.
+
 ## Prepare the private Cloud Run workflow
 
 RubricOps uses an isolated project and Google application-default credentials.
@@ -71,6 +83,7 @@ GOOGLE_GENAI_USE_VERTEXAI=TRUE
 GOOGLE_CLOUD_PROJECT=<isolated project>
 GOOGLE_CLOUD_LOCATION=global
 RUBRICOPS_MODEL_ID=gemini-3.7-flash
+RUBRICOPS_API_AUDIENCE=<private Cloud Run API URL>
 ```
 
 `global` is deliberately limited to this synthetic standalone demonstration.

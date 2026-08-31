@@ -32,7 +32,7 @@ def test_record_decision_writes_event_and_follow_up_task_without_finalizing():
     assert updated.status == "REEXTRACTION_REQUESTED"
     assert updated.next_action == "reextract_packet"
     assert updated.finalized is False
-    assert events[-2].actor == "teacher"
+    assert events[-2].actor == "teacher:synthetic-teacher"
     assert events[-2].event_type == "teacher_decision_recorded"
     assert "Equals sign is unclear" in events[-2].summary
     assert events[-1].event_type == "follow_up_task_created"

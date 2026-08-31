@@ -1,8 +1,9 @@
 """Case persistence abstractions for RubricOps' synthetic assessment workflow."""
 
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from threading import Lock
-from typing import Any, Protocol
+from typing import Any, Callable, Protocol
 
 from app.domain import AssessmentCase, AuditEvent, FollowUpTask, TeacherDecision, utc_now
 
@@ -17,6 +18,8 @@ class CaseRepository(Protocol):
     def get_case(self, case_id: str) -> AssessmentCase | None: ...
 
     def append_events(self, case_id: str, events: list[AuditEvent]) -> AssessmentCase: ...
+
+    def confirm_dispatch(self, case_id: str, message_id: str) -> AssessmentCase: ...
 
     def claim_for_processing(self, case_id: str) -> bool: ...
 
@@ -45,11 +48,14 @@ class CaseRepository(Protocol):
 class InMemoryCaseRepository:
     """Thread-safe fake persistence used by local tests and the no-cloud demo."""
 
-    def __init__(self) -> None:
+    _LEASE_SECONDS = 120
+
+    def __init__(self, clock: Callable[[], str] = utc_now) -> None:
         self._cases: dict[str, AssessmentCase] = {}
         self._events: dict[str, list[AuditEvent]] = {}
         self._tasks: dict[str, list[FollowUpTask]] = {}
         self._lock = Lock()
+        self._clock = clock
 
     def create_case(self, case: AssessmentCase) -> AssessmentCase:
         with self._lock:
@@ -70,12 +76,44 @@ class InMemoryCaseRepository:
             self._events[case_id].extend(events)
             return self._replace_case(case)
 
+    def confirm_dispatch(self, case_id: str, message_id: str) -> AssessmentCase:
+        with self._lock:
+            case = self._require_case(case_id)
+            if case.status != "PUBLISH_PENDING":
+                raise CaseStateError(f"case {case_id} cannot confirm dispatch from {case.status}")
+            self._events[case_id].append(
+                AuditEvent.create(
+                    case_id,
+                    "job_dispatched",
+                    "intake",
+                    f"Published case dispatch message {message_id}",
+                )
+            )
+            return self._replace_case(case, status="QUEUED", next_action="triage_packet", lease_expires_at=None)
+
     def claim_for_processing(self, case_id: str) -> bool:
         with self._lock:
             case = self._require_case(case_id)
-            if case.status != "QUEUED":
+            now = self._clock()
+            has_expired_lease = case.status == "PROCESSING" and _lease_has_expired(case, now)
+            if case.status not in {"PUBLISH_PENDING", "QUEUED"} and not has_expired_lease:
                 return False
-            self._replace_case(case, status="PROCESSING", next_action="triage_packet")
+            if has_expired_lease:
+                self._events[case_id].append(
+                    AuditEvent.create(
+                        case_id,
+                        "processing_lease_reclaimed",
+                        "worker",
+                        "An expired worker lease was reclaimed for Pub/Sub redelivery",
+                    )
+                )
+            self._replace_case(
+                case,
+                status="PROCESSING",
+                next_action="triage_packet",
+                lease_expires_at=_lease_expiry(now, self._LEASE_SECONDS),
+                updated_at=now,
+            )
             return True
 
     def release_for_retry(self, case_id: str) -> AssessmentCase:
@@ -91,7 +129,7 @@ class InMemoryCaseRepository:
                     "Triage did not complete; released the case for Pub/Sub redelivery",
                 )
             )
-            return self._replace_case(case, status="QUEUED", next_action="triage_packet")
+            return self._replace_case(case, status="QUEUED", next_action="triage_packet", lease_expires_at=None)
 
     def complete_triage(
         self,
@@ -105,7 +143,7 @@ class InMemoryCaseRepository:
             if case.status != "PROCESSING":
                 raise CaseStateError(f"case {case_id} is not processing")
             self._events[case_id].extend(events)
-            return self._replace_case(case, status=status, next_action=next_action)
+            return self._replace_case(case, status=status, next_action=next_action, lease_expires_at=None)
 
     def mark_dispatch_failed(self, case_id: str) -> AssessmentCase:
         with self._lock:
@@ -115,7 +153,7 @@ class InMemoryCaseRepository:
             self._events[case_id].append(
                 AuditEvent.create(case_id, "dispatch_failed", "intake", "Pub/Sub dispatch failed; retry needed")
             )
-            return self._replace_case(case, status="FAILED", next_action="retry_dispatch")
+            return self._replace_case(case, status="FAILED", next_action="retry_dispatch", lease_expires_at=None)
 
     def record_decision(
         self,
@@ -138,7 +176,7 @@ class InMemoryCaseRepository:
                     AuditEvent.create(
                         case_id,
                         "teacher_decision_recorded",
-                        "teacher",
+                        f"teacher:{decision.teacher_subject}",
                         f"Recorded {decision.decision}: {decision.note}",
                     ),
                     AuditEvent.create(
@@ -150,7 +188,7 @@ class InMemoryCaseRepository:
                 ]
             )
             self._tasks[case_id].append(task)
-            return self._replace_case(case, status=status, next_action=next_action)
+            return self._replace_case(case, status=status, next_action=next_action, lease_expires_at=None)
 
     def get_timeline(self, case_id: str) -> tuple[list[AuditEvent], list[FollowUpTask]]:
         with self._lock:
@@ -164,7 +202,8 @@ class InMemoryCaseRepository:
         return case
 
     def _replace_case(self, case: AssessmentCase, **changes: object) -> AssessmentCase:
-        updated = replace(case, finalized=False, updated_at=utc_now(), **changes)
+        changes.setdefault("updated_at", self._clock())
+        updated = replace(case, finalized=False, **changes)
         self._cases[case.case_id] = updated
         return updated
 
@@ -188,16 +227,56 @@ class FirestoreCaseRepository:
         return AssessmentCase.from_document(snapshot.to_dict()) if snapshot.exists else None
 
     def append_events(self, case_id: str, events: list[AuditEvent]) -> AssessmentCase:
-        return self._transition(case_id, {"QUEUED", "PROCESSING", "AWAITING_TEACHER_REVIEW", "AWAITING_TEACHER_APPROVAL"}, events=events)
+        return self._transition(
+            case_id,
+            {"PUBLISH_PENDING", "QUEUED", "PROCESSING", "AWAITING_TEACHER_REVIEW", "AWAITING_TEACHER_APPROVAL"},
+            events=events,
+        )
+
+    def confirm_dispatch(self, case_id: str, message_id: str) -> AssessmentCase:
+        event = AuditEvent.create(
+            case_id,
+            "job_dispatched",
+            "intake",
+            f"Published case dispatch message {message_id}",
+        )
+        return self._transition(
+            case_id,
+            {"PUBLISH_PENDING"},
+            status="QUEUED",
+            next_action="triage_packet",
+            events=[event],
+        )
 
     def claim_for_processing(self, case_id: str) -> bool:
-        case = self.get_case(case_id)
-        if case is None or case.status != "QUEUED":
+        reference = self._case_ref(case_id)
+        transaction = self._client.transaction()
+        snapshot = reference.get(transaction=transaction)
+        if not snapshot.exists:
             return False
-        try:
-            self._transition(case_id, {"QUEUED"}, status="PROCESSING", next_action="triage_packet")
-        except CaseStateError:
+        current = AssessmentCase.from_document(snapshot.to_dict())
+        now = utc_now()
+        has_expired_lease = current.status == "PROCESSING" and _lease_has_expired(current, now)
+        if current.status not in {"PUBLISH_PENDING", "QUEUED"} and not has_expired_lease:
             return False
+        updated = replace(
+            current,
+            status="PROCESSING",
+            next_action="triage_packet",
+            finalized=False,
+            updated_at=now,
+            lease_expires_at=_lease_expiry(now, 120),
+        )
+        transaction.set(reference, updated.to_document())
+        if has_expired_lease:
+            event = AuditEvent.create(
+                case_id,
+                "processing_lease_reclaimed",
+                "worker",
+                "An expired worker lease was reclaimed for Pub/Sub redelivery",
+            )
+            transaction.set(reference.collection("events").document(event.event_id), event.to_document())
+        transaction.commit()
         return True
 
     def release_for_retry(self, case_id: str) -> AssessmentCase:
@@ -253,7 +332,12 @@ class FirestoreCaseRepository:
         else:
             raise CaseStateError(f"unsupported teacher decision: {decision.decision}")
         events = [
-            AuditEvent.create(case_id, "teacher_decision_recorded", "teacher", f"Recorded {decision.decision}: {decision.note}"),
+            AuditEvent.create(
+                case_id,
+                "teacher_decision_recorded",
+                f"teacher:{decision.teacher_subject}",
+                f"Recorded {decision.decision}: {decision.note}",
+            ),
             AuditEvent.create(case_id, "follow_up_task_created", "workflow", f"Created {task.task_type} task {task.task_id}"),
         ]
         return self._transition(
@@ -304,12 +388,20 @@ class FirestoreCaseRepository:
         current = AssessmentCase.from_document(snapshot.to_dict())
         if current.status not in allowed_statuses:
             raise CaseStateError(f"case {case_id} cannot transition from {current.status}")
+        now = utc_now()
         updated = replace(
             current,
             status=status or current.status,
             next_action=next_action or current.next_action,
             finalized=False,
-            updated_at=utc_now(),
+            updated_at=now,
+            lease_expires_at=(
+                _lease_expiry(now, 120)
+                if status == "PROCESSING"
+                else None
+                if status is not None
+                else current.lease_expires_at
+            ),
         )
         transaction.set(reference, updated.to_document())
         for event in events or []:
@@ -318,3 +410,12 @@ class FirestoreCaseRepository:
             transaction.set(reference.collection("tasks").document(task.task_id), task.to_document())
         transaction.commit()
         return updated
+
+
+def _lease_expiry(now: str, seconds: int) -> str:
+    timestamp = datetime.fromisoformat(now.replace("Z", "+00:00"))
+    return (timestamp.astimezone(UTC) + timedelta(seconds=seconds)).isoformat().replace("+00:00", "Z")
+
+
+def _lease_has_expired(case: AssessmentCase, now: str) -> bool:
+    return case.lease_expires_at is not None and case.lease_expires_at <= now

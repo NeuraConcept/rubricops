@@ -39,6 +39,14 @@ def test_provision_dry_run_lists_durable_resources_and_least_privilege_grants():
         assert role in output
     assert "roles/editor" not in output
     assert "roles/owner" not in output
+    assert "storage buckets add-iam-policy-binding" in output
+    assert "pubsub topics add-iam-policy-binding" in output
+    assert "--public-access-prevention" in output
+    assert not any(
+        "projects add-iam-policy-binding" in line
+        and ("roles/storage.object" in line or "roles/pubsub.publisher" in line)
+        for line in output.splitlines()
+    )
 
 
 def test_deploy_dry_run_creates_two_private_services_and_an_authenticated_push_subscription():
@@ -52,3 +60,4 @@ def test_deploy_dry_run_creates_two_private_services_and_an_authenticated_push_s
     assert "rubricops-worker-push" in output
     assert "--push-auth-service-account" in output
     assert "--push-auth-token-audience" in output
+    assert "RUBRICOPS_API_AUDIENCE" in output

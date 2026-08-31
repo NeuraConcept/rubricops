@@ -4,6 +4,7 @@ import json
 import pytest
 from fastapi import HTTPException
 
+from app.services import CaseInProgressError
 from app.worker_main import PubSubEnvelope, triage_task
 
 
@@ -37,3 +38,17 @@ def test_pubsub_endpoint_rejects_an_invalid_message():
         triage_task(envelope, RecordingWorker())
 
     assert error.value.status_code == 400
+
+
+def test_pubsub_endpoint_keeps_an_active_case_eligible_for_redelivery():
+    class ActiveLeaseWorker:
+        def process(self, case_id: str) -> None:
+            raise CaseInProgressError(f"case {case_id} is actively leased for processing")
+
+    envelope = PubSubEnvelope.model_validate(pubsub_envelope("case-2"))
+
+    with pytest.raises(HTTPException) as error:
+        triage_task(envelope, ActiveLeaseWorker())
+
+    assert error.value.status_code == 500
+    assert error.value.detail == "case is still processing"

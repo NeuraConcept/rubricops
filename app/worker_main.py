@@ -12,7 +12,7 @@ from app.adk_runtime import run_vertex_triage_sync
 from app.cloud import GoogleCloudStoragePacketStore
 from app.config import Settings
 from app.repository import CaseStateError, FirestoreCaseRepository
-from app.services import CaseWorkerService
+from app.services import CaseInProgressError, CaseWorkerService
 
 
 class PubSubMessage(BaseModel):
@@ -61,6 +61,8 @@ def triage_task(
         raise HTTPException(status_code=400, detail=str(error)) from error
     try:
         worker.process(case_id)
+    except CaseInProgressError as error:
+        raise HTTPException(status_code=500, detail="case is still processing") from error
     except CaseStateError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     except Exception as error:
