@@ -180,7 +180,7 @@ def test_synthetic_demo_case_shows_dispatch_trace_before_teacher_decision():
         "specialist_trace",
         "specialist_trace",
         "specialist_trace",
-        "vertex_adk_completed",
+        "synthetic_triage_completed",
     ]
     assert [event["actor"] for event in response["events"] if event["event_type"] == "specialist_trace"] == [
         "evidence_quality_specialist",
@@ -188,6 +188,18 @@ def test_synthetic_demo_case_shows_dispatch_trace_before_teacher_decision():
         "escalation_specialist",
         "orchestrator",
     ]
+
+
+def test_synthetic_demo_does_not_claim_vertex_or_durable_cloud_execution():
+    """Catches local demo evidence that is labelled as a deployed cloud operation."""
+
+    get_demo_runtime.cache_clear()
+
+    response = create_demo_case("ambiguous")
+
+    completion = response["events"][-1]
+    assert completion["event_type"] == "synthetic_triage_completed"
+    assert "Vertex" not in completion["summary"]
 
 
 def test_browser_homepage_exposes_the_full_synthetic_case_walkthrough():
@@ -201,3 +213,12 @@ def test_browser_homepage_exposes_the_full_synthetic_case_walkthrough():
     assert "Teacher decision" in page
     assert "Follow-up task" in page
     assert "/api/demo-cases/" in page
+
+
+def test_browser_homepage_labels_the_walkthrough_as_a_local_simulation():
+    """Catches cloud proof language on a screen that only exercises the in-memory demo runtime."""
+
+    page = main_module.index()
+
+    assert "Local in-memory simulation" in page
+    assert "not exercised by this screen" in page

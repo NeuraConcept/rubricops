@@ -103,7 +103,13 @@ def get_demo_runtime() -> CaseRuntime:
     repository = InMemoryCaseRepository()
     packet_store = DemoPacketStore()
     intake = CaseIntakeService(repository, packet_store, DemoCasePublisher())
-    worker = CaseWorkerService(repository, packet_store, triage_runner=lambda _: "local synthetic triage")
+    worker = CaseWorkerService(
+        repository,
+        packet_store,
+        triage_runner=lambda _: "local synthetic triage",
+        completion_event_type="synthetic_triage_completed",
+        completion_summary="Local in-memory synthetic specialist simulation completed",
+    )
     return CaseRuntime(
         repository=repository,
         intake=intake,
@@ -421,29 +427,29 @@ def index() -> str:
   <main class="shell">
     <header class="topbar">
       <div class="wordmark">Rubric<span>Ops</span></div>
-      <div class="environment">Synthetic demo</div>
+      <div class="environment">Local in-memory simulation</div>
     </header>
     <section class="hero">
       <div>
         <div class="eyebrow">Teacher-supervised assessment operations</div>
         <h1>Make evidence <em>actionable</em>, not automatic.</h1>
-        <p class="lede">RubricOps turns uncertain assessment evidence into a durable case, exposes the specialist trace, and gives the teacher the final decision with a concrete next task.</p>
+        <p class="lede">RubricOps turns uncertain assessment evidence into a visible review case, exposes the specialist trace, and gives the teacher the final decision with a concrete next task.</p>
       </div>
-      <aside class="proof-card" aria-label="Implementation proof">
-        <strong>Operational proof path</strong>
-        <p>Every synthetic case is designed to be traceable from intake through teacher follow-up.</p>
+      <aside class="proof-card" aria-label="Deployed architecture, not exercised by this screen">
+        <strong>Deployed architecture</strong>
+        <p>Cloud proof is captured separately. These services are not exercised by this screen.</p>
         <div class="proof-grid">
-          <div><strong>Storage</strong><small>packet retained</small></div>
-          <div><strong>Pub/Sub</strong><small>work dispatched</small></div>
-          <div><strong>Firestore</strong><small>audit retained</small></div>
-          <div><strong>Vertex</strong><small>specialists traced</small></div>
+          <div><strong>Storage</strong><small>live packet retention</small></div>
+          <div><strong>Pub/Sub</strong><small>live work dispatch</small></div>
+          <div><strong>Firestore</strong><small>live audit retention</small></div>
+          <div><strong>Vertex</strong><small>live specialist execution</small></div>
         </div>
       </aside>
     </section>
     <section class="workflow" aria-label="Interactive synthetic workflow">
       <section class="panel">
         <div class="panel-header">
-          <div><div class="step">01 · intake</div><h2>Choose a synthetic packet</h2><p class="subtle">The scenario drives the same durable case contract used by the cloud path.</p></div>
+          <div><div class="step">01 · local walkthrough</div><h2>Choose a synthetic packet</h2><p class="subtle">This screen runs a local simulation of the same bounded case shape used by the cloud path.</p></div>
         </div>
         <div class="choice">
           <button class="scenario" type="button" data-scenario="ambiguous">
@@ -459,14 +465,14 @@ def index() -> str:
       </section>
       <section class="panel" aria-live="polite">
         <div class="panel-header">
-          <div><div class="step">02–04 · trace and decide</div><h2>Case control room</h2><p class="subtle">Watch the stored operational trace, then close the loop as the teacher.</p></div>
+          <div><div class="step">02–04 · trace and decide</div><h2>Case control room</h2><p class="subtle">Watch the local synthetic trace, then close the loop as the teacher.</p></div>
         </div>
         <div class="case-summary">
           <div><div class="case-label">Current case</div><div class="case-id" id="case-id">No case started</div></div>
           <div class="status pending" id="case-status">Ready</div>
         </div>
         <h3 style="margin-top:20px">Specialist trace</h3>
-        <div class="trace" id="trace"><p class="empty-trace">Start a synthetic case to show intake, dispatch, specialist assessment, and the durable audit trail.</p></div>
+        <div class="trace" id="trace"><p class="empty-trace">Start a synthetic case to show the local intake, specialist assessment, and teacher follow-up sequence.</p></div>
         <section class="decision">
           <div class="step">Teacher decision</div>
           <h3>Set the next task</h3>
@@ -481,7 +487,7 @@ def index() -> str:
         </section>
       </section>
     </section>
-    <p class="footer-note">Synthetic fixtures only. The production path uses private Cloud Run, Cloud Storage, Pub/Sub, Firestore, and Vertex AI; this screen never accepts student data.</p>
+    <p class="footer-note">Synthetic fixtures only. This screen runs an in-memory local simulation; Cloud Run, Cloud Storage, Pub/Sub, Firestore, and Vertex AI are not exercised by this screen. It never accepts student data.</p>
   </main>
   <script>
     const state = { caseId: null, case: null };
@@ -537,8 +543,8 @@ def index() -> str:
       setDecisionEnabled(false);
       caseStatus.textContent = 'Running';
       caseStatus.classList.add('pending');
-      trace.innerHTML = '<p class="empty-trace">Creating a durable synthetic case and collecting the trace…</p>';
-      setNotice('Synthetic intake is running.');
+      trace.innerHTML = '<p class="empty-trace">Running the local synthetic case simulation…</p>';
+      setNotice('Local synthetic walkthrough is running.');
       try {
         const caseData = await request(`/api/demo-cases/${scenario}`, { method: 'POST' });
         renderCase(caseData);

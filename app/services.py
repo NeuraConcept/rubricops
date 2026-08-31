@@ -103,10 +103,14 @@ class CaseWorkerService:
         repository: CaseRepository,
         packet_store: PacketStore,
         triage_runner: Callable[[AssessmentPacket], str],
+        completion_event_type: str = "vertex_adk_completed",
+        completion_summary: str = "Vertex ADK specialist run completed",
     ) -> None:
         self._repository = repository
         self._packet_store = packet_store
         self._triage_runner = triage_runner
+        self._completion_event_type = completion_event_type
+        self._completion_summary = completion_summary
 
     def process(self, case_id: str) -> AssessmentCase:
         case = self._repository.get_case(case_id)
@@ -155,9 +159,9 @@ class CaseWorkerService:
         events.append(
             AuditEvent.create(
                 case_id,
-                "vertex_adk_completed",
+                self._completion_event_type,
                 "assessment_triage",
-                "Vertex ADK specialist run completed",
+                self._completion_summary,
             )
         )
         try:
