@@ -20,16 +20,32 @@ Synthetic packet -> intake validation -> evidence-quality specialist
 Browser -> FastAPI on Cloud Run -> deterministic demo workflow
 ```
 
-## Run locally
+## Reproducible testing
+
+The default workflow runs entirely on committed synthetic fixtures. It needs no
+cloud account, model credential, student data, or network access after the
+dependencies are installed.
 
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt pytest
 .venv/bin/python -m pytest -q
-.venv/bin/uvicorn app.main:app --reload
+.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-Open `http://127.0.0.1:8000`, then run the ambiguous packet. The interface displays the traceable decision that routes low-confidence extraction to a teacher.
+Open `http://127.0.0.1:8000` and run the two supplied cases:
+
+1. **Ambiguous packet** must enter `needs_teacher_review` with the next action
+   `review_extraction`; the trace names intake, evidence quality, rubric
+   alignment, and orchestration.
+2. **Clear packet** must enter `ready_for_teacher_approval`. It must not
+   finalize a grade.
+3. Choose **Request re-extraction** or **Approve evidence**. The case must add
+   the teacher decision to its audit trail while keeping `finalized: false`.
+
+The automated suite covers these state transitions, the teacher-decision API,
+and the bounded ADK topology. The browser test is deliberately deterministic,
+so a judge can reproduce the decision boundary without any credentials.
 
 ## Verify the live ADK path
 
@@ -50,11 +66,15 @@ gcloud run deploy rubricops \
   --source . \
   --region asia-south1 \
   --project neuraconcept-rubricops-2026 \
-  --allow-unauthenticated \
+  --no-allow-unauthenticated \
   --min-instances 0 \
   --max-instances 1 \
   --memory 512Mi
 ```
+
+The deployed demo is private. Use the local path above for a credential-free
+reproduction, or authenticate with an authorized Google account before
+invoking the Cloud Run service.
 
 ## Competition disclosure
 
