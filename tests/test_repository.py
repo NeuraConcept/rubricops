@@ -1,7 +1,7 @@
 import pytest
 
-from app.domain import AssessmentCase, FollowUpTask, TeacherDecision
-from app.repository import CaseStateError, InMemoryCaseRepository
+from app.domain import AssessmentCase, AuditEvent, FollowUpTask, TeacherDecision
+from app.repository import CaseStateError, FirestoreCaseRepository, InMemoryCaseRepository
 
 
 def seeded_case_repository() -> InMemoryCaseRepository:
@@ -81,3 +81,89 @@ def test_record_decision_writes_event_and_follow_up_task_without_finalizing():
     assert "Equals sign is unclear" in events[-2].summary
     assert events[-1].event_type == "follow_up_task_created"
     assert tasks == [task]
+
+
+def test_firestore_transitions_run_inside_an_active_transaction(monkeypatch):
+    """Catches an adapter that reads from a Firestore transaction before it begins."""
+
+    class Snapshot:
+        exists = True
+
+        def __init__(self, document: dict[str, object]) -> None:
+            self._document = document
+
+        def to_dict(self) -> dict[str, object]:
+            return self._document
+
+    class ChildReference:
+        pass
+
+    class Collection:
+        def document(self, _: str) -> ChildReference:
+            return ChildReference()
+
+    class Reference:
+        def __init__(self, document: dict[str, object]) -> None:
+            self._document = document
+
+        def get(self, *, transaction: object) -> Snapshot:
+            if not getattr(transaction, "in_progress", False):
+                raise ValueError("Transaction not in progress")
+            return Snapshot(self._document)
+
+        def collection(self, _: str) -> Collection:
+            return Collection()
+
+    class Transaction:
+        def __init__(self) -> None:
+            self.in_progress = False
+            self.writes: list[tuple[object, dict[str, object]]] = []
+            self.committed = False
+
+        def set(self, reference: object, document: dict[str, object]) -> None:
+            self.writes.append((reference, document))
+
+        def commit(self) -> None:
+            self.committed = True
+
+    class Cases:
+        def __init__(self, reference: Reference) -> None:
+            self._reference = reference
+
+        def document(self, _: str) -> Reference:
+            return self._reference
+
+    class Client:
+        def __init__(self, document: dict[str, object]) -> None:
+            self.reference = Reference(document)
+            self.transaction_instance = Transaction()
+
+        def collection(self, _: str) -> Cases:
+            return Cases(self.reference)
+
+        def transaction(self) -> Transaction:
+            return self.transaction_instance
+
+    existing = AssessmentCase.pending_dispatch("case-firestore", "gs://packets/case-firestore/input.json")
+    client = Client(existing.to_document())
+    repository = FirestoreCaseRepository("rubricops-test", client=client)
+
+    def run_transaction(operation):
+        transaction = client.transaction()
+        transaction.in_progress = True
+        result = operation(transaction)
+        transaction.commit()
+        return result
+
+    monkeypatch.setattr(repository, "_run_transaction", run_transaction, raising=False)
+
+    updated = repository.append_events(
+        "case-firestore",
+        [AuditEvent.create("case-firestore", "intake_accepted", "intake", "Stored a synthetic packet")],
+    )
+    attempt_id = repository.claim_for_processing("case-firestore")
+
+    assert updated.status == "PUBLISH_PENDING"
+    assert attempt_id
+    assert client.transaction_instance.committed is True
+    assert len(client.transaction_instance.writes) == 3

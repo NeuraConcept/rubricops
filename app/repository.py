@@ -316,36 +316,38 @@ class FirestoreCaseRepository:
 
     def claim_for_processing(self, case_id: str) -> str | None:
         reference = self._case_ref(case_id)
-        transaction = self._client.transaction()
-        snapshot = reference.get(transaction=transaction)
-        if not snapshot.exists:
-            return None
-        current = AssessmentCase.from_document(snapshot.to_dict())
-        now = utc_now()
-        has_expired_lease = current.status == "PROCESSING" and _lease_has_expired(current, now)
-        if current.status not in {"PUBLISH_PENDING", "QUEUED"} and not has_expired_lease:
-            return None
         processing_attempt_id = str(uuid4())
-        updated = replace(
-            current,
-            status="PROCESSING",
-            next_action="triage_packet",
-            finalized=False,
-            updated_at=now,
-            lease_expires_at=_lease_expiry(now, 120),
-            processing_attempt_id=processing_attempt_id,
-        )
-        transaction.set(reference, updated.to_document())
-        if has_expired_lease:
-            event = AuditEvent.create(
-                case_id,
-                "processing_lease_reclaimed",
-                "worker",
-                "An expired worker lease was reclaimed for Pub/Sub redelivery",
+
+        def claim(transaction: Any) -> str | None:
+            snapshot = reference.get(transaction=transaction)
+            if not snapshot.exists:
+                return None
+            current = AssessmentCase.from_document(snapshot.to_dict())
+            now = utc_now()
+            has_expired_lease = current.status == "PROCESSING" and _lease_has_expired(current, now)
+            if current.status not in {"PUBLISH_PENDING", "QUEUED"} and not has_expired_lease:
+                return None
+            updated = replace(
+                current,
+                status="PROCESSING",
+                next_action="triage_packet",
+                finalized=False,
+                updated_at=now,
+                lease_expires_at=_lease_expiry(now, 120),
+                processing_attempt_id=processing_attempt_id,
             )
-            transaction.set(reference.collection("events").document(event.event_id), event.to_document())
-        transaction.commit()
-        return processing_attempt_id
+            transaction.set(reference, updated.to_document())
+            if has_expired_lease:
+                event = AuditEvent.create(
+                    case_id,
+                    "processing_lease_reclaimed",
+                    "worker",
+                    "An expired worker lease was reclaimed for Pub/Sub redelivery",
+                )
+                transaction.set(reference.collection("events").document(event.event_id), event.to_document())
+            return processing_attempt_id
+
+        return self._run_transaction(claim)
 
     def release_for_retry(self, case_id: str, processing_attempt_id: str) -> AssessmentCase:
         event = AuditEvent.create(
@@ -453,39 +455,45 @@ class FirestoreCaseRepository:
         processing_attempt_id: str | None = None,
     ) -> AssessmentCase:
         reference = self._case_ref(case_id)
-        transaction = self._client.transaction()
-        snapshot = reference.get(transaction=transaction)
-        if not snapshot.exists:
-            raise CaseStateError(f"unknown case: {case_id}")
-        current = AssessmentCase.from_document(snapshot.to_dict())
-        if current.status not in allowed_statuses:
-            raise CaseStateError(f"case {case_id} cannot transition from {current.status}")
-        if current.status == "PROCESSING":
-            InMemoryCaseRepository._require_active_processing_lease(current, processing_attempt_id)
-        now = utc_now()
-        resolved_status = status or current.status
-        updated = replace(
-            current,
-            status=resolved_status,
-            next_action=next_action or current.next_action,
-            finalized=False,
-            updated_at=now,
-            lease_expires_at=(
-                _lease_expiry(now, 120)
-                if status == "PROCESSING"
-                else None
-                if status is not None
-                else current.lease_expires_at
-            ),
-            processing_attempt_id=current.processing_attempt_id if resolved_status == "PROCESSING" else None,
-        )
-        transaction.set(reference, updated.to_document())
-        for event in events or []:
-            transaction.set(reference.collection("events").document(event.event_id), event.to_document())
-        if task is not None:
-            transaction.set(reference.collection("tasks").document(task.task_id), task.to_document())
-        transaction.commit()
-        return updated
+        def transition(transaction: Any) -> AssessmentCase:
+            snapshot = reference.get(transaction=transaction)
+            if not snapshot.exists:
+                raise CaseStateError(f"unknown case: {case_id}")
+            current = AssessmentCase.from_document(snapshot.to_dict())
+            if current.status not in allowed_statuses:
+                raise CaseStateError(f"case {case_id} cannot transition from {current.status}")
+            if current.status == "PROCESSING":
+                InMemoryCaseRepository._require_active_processing_lease(current, processing_attempt_id)
+            now = utc_now()
+            resolved_status = status or current.status
+            updated = replace(
+                current,
+                status=resolved_status,
+                next_action=next_action or current.next_action,
+                finalized=False,
+                updated_at=now,
+                lease_expires_at=(
+                    _lease_expiry(now, 120)
+                    if status == "PROCESSING"
+                    else None
+                    if status is not None
+                    else current.lease_expires_at
+                ),
+                processing_attempt_id=current.processing_attempt_id if resolved_status == "PROCESSING" else None,
+            )
+            transaction.set(reference, updated.to_document())
+            for event in events or []:
+                transaction.set(reference.collection("events").document(event.event_id), event.to_document())
+            if task is not None:
+                transaction.set(reference.collection("tasks").document(task.task_id), task.to_document())
+            return updated
+
+        return self._run_transaction(transition)
+
+    def _run_transaction(self, operation: Callable[[Any], Any]) -> Any:
+        from google.cloud import firestore
+
+        return firestore.transactional(operation)(self._client.transaction())
 
 
 def _lease_expiry(now: str, seconds: int) -> str:
