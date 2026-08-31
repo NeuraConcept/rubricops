@@ -115,10 +115,11 @@ RubricOps to receive school data.
 
 ## Deployment evidence
 
-The deployment scripts are checked in and dry-run tested. Live resource IDs,
-private revisions, an authenticated synthetic case, and a continuous demo
-recording are documented only after they are observed; see
-[`docs/deployment-proof.md`](docs/deployment-proof.md) when available.
+The deployment scripts are checked in and dry-run tested. The observed private
+resource IDs and revisions, authenticated synthetic case, specialist trace,
+and teacher-created follow-up task are recorded in
+[`docs/deployment-proof.md`](docs/deployment-proof.md). A continuous demo
+recording remains the final submission artifact.
 
 ## Competition disclosure
 

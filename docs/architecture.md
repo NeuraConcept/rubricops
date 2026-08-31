@@ -438,9 +438,9 @@ transport credential. It can therefore forward a verified teacher token in
 rejects an absent or malformed fallback header.
 
 The deployment scripts accept `--dry-run`, which prints the exact resource
-commands without contacting Google Cloud. Until a live run is recorded in
-`deployment-proof.md`, those commands are deployment-ready implementation,
-not evidence that the upgraded service is live.
+commands without contacting Google Cloud. The observed live run, including
+private revisions, durable case transitions, and teacher-created task, is
+recorded in [`deployment-proof.md`](deployment-proof.md).
 
 ### 8.2 Operational boundaries
 
