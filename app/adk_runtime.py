@@ -1,4 +1,4 @@
-"""Opt-in execution path for RubricOps' Google ADK workflow.
+"""Opt-in execution paths for RubricOps' bounded Google ADK workflow.
 
 The ordinary browser demo is deterministic so that judges can reproduce its
 safety boundary without credentials. This module provides the corresponding
@@ -6,12 +6,16 @@ Gemini-backed ADK execution path for a synthetic or explicitly authorized
 packet. It is never enabled by default in the deployed demo.
 """
 
+import asyncio
+import os
+
 from google.adk.runners import Runner
 from google.adk.sessions import InMemorySessionService
 from google.genai import types
 
 from app.agent import build_triage_agent
 from app.assessment import AssessmentPacket
+from app.config import Settings
 
 
 def prompt_for_packet(packet: AssessmentPacket) -> str:
@@ -27,13 +31,19 @@ def prompt_for_packet(packet: AssessmentPacket) -> str:
     )
 
 
-async def run_synthetic_triage(packet: AssessmentPacket) -> str:
-    """Run the ADK orchestrator for a supplied packet and return its final response."""
+def configure_vertex_runtime(settings: Settings) -> None:
+    """Select Vertex AI using application-default credentials, never an API key."""
+    os.environ.setdefault("GOOGLE_GENAI_USE_VERTEXAI", "TRUE")
+    os.environ.setdefault("GOOGLE_CLOUD_PROJECT", settings.project_id)
+    os.environ.setdefault("GOOGLE_CLOUD_LOCATION", settings.vertex_location)
+
+
+async def _run_triage(packet: AssessmentPacket, model_id: str) -> str:
     app_name = "rubricops"
     session_service = InMemorySessionService()
     runner = Runner(
         app_name=app_name,
-        agent=build_triage_agent(),
+        agent=build_triage_agent(model_id),
         session_service=session_service,
     )
     session = await session_service.create_session(app_name=app_name, user_id="synthetic-demo")
@@ -51,3 +61,19 @@ async def run_synthetic_triage(packet: AssessmentPacket) -> str:
     if not final_response:
         raise RuntimeError("The ADK triage workflow did not produce a final response")
     return final_response
+
+
+async def run_synthetic_triage(packet: AssessmentPacket) -> str:
+    """Run the default ADK topology for an authorized local synthetic packet."""
+    return await _run_triage(packet, "gemini-3.7-flash")
+
+
+async def run_vertex_triage(packet: AssessmentPacket, settings: Settings) -> str:
+    """Run the ADK topology through Vertex AI application-default credentials."""
+    configure_vertex_runtime(settings)
+    return await _run_triage(packet, settings.model_id)
+
+
+def run_vertex_triage_sync(packet: AssessmentPacket, settings: Settings) -> str:
+    """Run one worker triage call from Cloud Run's synchronous request handler."""
+    return asyncio.run(run_vertex_triage(packet, settings))

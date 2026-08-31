@@ -1,0 +1,39 @@
+import base64
+import json
+
+import pytest
+from fastapi import HTTPException
+
+from app.worker_main import PubSubEnvelope, triage_task
+
+
+class RecordingWorker:
+    def __init__(self) -> None:
+        self.case_ids: list[str] = []
+
+    def process(self, case_id: str) -> None:
+        self.case_ids.append(case_id)
+
+
+def pubsub_envelope(case_id: str) -> dict[str, dict[str, str]]:
+    data = json.dumps({"case_id": case_id}).encode("utf-8")
+    return {"message": {"data": base64.b64encode(data).decode("ascii")}}
+
+
+def test_pubsub_endpoint_decodes_case_id_and_acknowledges():
+    worker = RecordingWorker()
+    envelope = PubSubEnvelope.model_validate(pubsub_envelope("case-1"))
+
+    response = triage_task(envelope, worker)
+
+    assert response.status_code == 204
+    assert worker.case_ids == ["case-1"]
+
+
+def test_pubsub_endpoint_rejects_an_invalid_message():
+    envelope = PubSubEnvelope.model_validate({"message": {"data": "not-base64"}})
+
+    with pytest.raises(HTTPException) as error:
+        triage_task(envelope, RecordingWorker())
+
+    assert error.value.status_code == 400

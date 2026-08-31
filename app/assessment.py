@@ -54,6 +54,12 @@ def run_assessment_job(packet: AssessmentPacket) -> AssessmentResult:
     if packet.extraction_confidence < 0.8:
         events.append(
             AgentEvent(
+                actor="escalation_specialist",
+                reason="policy requires teacher review before any assessment action",
+            )
+        )
+        events.append(
+            AgentEvent(
                 actor="orchestrator",
                 reason="low extraction confidence; routed to teacher review",
             )
@@ -65,6 +71,12 @@ def run_assessment_job(packet: AssessmentPacket) -> AssessmentResult:
             events=events,
         )
 
+    events.append(
+        AgentEvent(
+            actor="escalation_specialist",
+            reason="policy requires teacher evidence approval before rubric review",
+        )
+    )
     events.append(
         AgentEvent(
             actor="orchestrator",

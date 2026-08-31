@@ -1,8 +1,9 @@
 import pytest
 
 from app.assessment import AssessmentPacket
+from app.domain import AssessmentCase
 from app.repository import InMemoryCaseRepository
-from app.services import CaseIntakeService, DispatchError
+from app.services import CaseIntakeService, CaseWorkerService, DispatchError
 
 
 def ambiguous_packet() -> AssessmentPacket:
@@ -77,3 +78,39 @@ def test_publish_failure_records_dispatch_failure_without_losing_case():
     assert case.status == "FAILED"
     assert case.next_action == "retry_dispatch"
     assert events[-1].event_type == "dispatch_failed"
+
+
+def test_worker_completes_ambiguous_case_with_safe_escalation():
+    repository = InMemoryCaseRepository()
+    packets = FakePacketStore()
+    packet_uri = packets.write_packet("case-3", ambiguous_packet())
+    repository.create_case(AssessmentCase.new("case-3", packet_uri))
+    service = CaseWorkerService(repository, packets, triage_runner=lambda _: "triage complete")
+
+    updated = service.process("case-3")
+
+    events, _ = repository.get_timeline("case-3")
+    assert updated.status == "AWAITING_TEACHER_REVIEW"
+    assert updated.next_action == "review_extraction"
+    assert updated.finalized is False
+    assert "escalation_specialist" in [event.actor for event in events]
+    assert events[-1].event_type == "vertex_adk_completed"
+
+
+def test_worker_ignores_a_duplicate_delivery_after_case_completion():
+    repository = InMemoryCaseRepository()
+    packets = FakePacketStore()
+    packet_uri = packets.write_packet("case-4", ambiguous_packet())
+    repository.create_case(AssessmentCase.new("case-4", packet_uri))
+    calls: list[str] = []
+    service = CaseWorkerService(
+        repository,
+        packets,
+        triage_runner=lambda _: calls.append("called") or "triage complete",
+    )
+
+    service.process("case-4")
+    repeated = service.process("case-4")
+
+    assert repeated.status == "AWAITING_TEACHER_REVIEW"
+    assert calls == ["called"]

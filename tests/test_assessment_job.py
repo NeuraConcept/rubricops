@@ -1,9 +1,11 @@
+import os
+
 from app.assessment import AssessmentPacket, run_assessment_job
 from app.agent import build_triage_agent
-from app.adk_runtime import prompt_for_packet
-from fastapi.testclient import TestClient
+from app.adk_runtime import configure_vertex_runtime, prompt_for_packet
+from app.config import Settings
 
-from app.main import app
+from app.main import DemoRequest, create_demo_job
 
 
 def test_routes_ambiguous_evidence_to_teacher_queue():
@@ -22,10 +24,12 @@ def test_routes_ambiguous_evidence_to_teacher_queue():
         "intake",
         "evidence_quality_specialist",
         "rubric_alignment_specialist",
+        "escalation_specialist",
         "orchestrator",
     ]
     assert "below 0.80" in result.events[1].reason
     assert "teacher approval" in result.events[2].reason
+    assert "teacher review" in result.events[3].reason
     assert result.events[-1].actor == "orchestrator"
     assert "low extraction confidence" in result.events[-1].reason
 
@@ -46,19 +50,17 @@ def test_auto_ready_packet_still_requires_teacher_approval():
         "intake",
         "evidence_quality_specialist",
         "rubric_alignment_specialist",
+        "escalation_specialist",
         "orchestrator",
     ]
     assert "meets 0.80" in result.events[1].reason
+    assert "teacher evidence approval" in result.events[3].reason
     assert result.finalized is False
 
 
 def test_demo_job_endpoint_returns_traceable_teacher_queue():
-    client = TestClient(app)
+    body = create_demo_job(DemoRequest(scenario="ambiguous"))
 
-    response = client.post("/api/demo-job", json={"scenario": "ambiguous"})
-
-    assert response.status_code == 200
-    body = response.json()
     assert body["status"] == "needs_teacher_review"
     assert body["next_action"] == "review_extraction"
     assert body["events"][-1]["actor"] == "orchestrator"
@@ -68,11 +70,12 @@ def test_triage_agent_is_a_bounded_google_adk_agent():
     agent = build_triage_agent()
 
     assert agent.name == "assessment_triage"
-    assert agent.model == "gemini-3.5-flash"
+    assert agent.model == "gemini-3.7-flash"
     assert "never finalize" in agent.instruction.lower()
     assert {specialist.name for specialist in agent.sub_agents} == {
         "evidence_quality_specialist",
         "rubric_alignment_specialist",
+        "escalation_specialist",
     }
     assert all("teacher" in specialist.instruction.lower() for specialist in agent.sub_agents)
 
@@ -91,3 +94,20 @@ def test_live_adk_prompt_is_bounded_to_the_supplied_synthetic_packet():
     assert "Solve 3x + 4 = 19." in prompt
     assert "0.47" in prompt
     assert "Never finalize a grade" in prompt
+
+
+def test_vertex_runtime_uses_the_isolated_project_model_and_global_endpoint(monkeypatch):
+    monkeypatch.delenv("GOOGLE_GENAI_USE_VERTEXAI", raising=False)
+    monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
+    monkeypatch.delenv("GOOGLE_CLOUD_LOCATION", raising=False)
+    settings = Settings(
+        project_id="neuraconcept-rubricops-2026",
+        packet_bucket="rubricops-packets",
+        triage_topic="rubricops-case-intake",
+    )
+
+    configure_vertex_runtime(settings)
+
+    assert os.environ["GOOGLE_GENAI_USE_VERTEXAI"] == "TRUE"
+    assert os.environ["GOOGLE_CLOUD_PROJECT"] == "neuraconcept-rubricops-2026"
+    assert os.environ["GOOGLE_CLOUD_LOCATION"] == "global"

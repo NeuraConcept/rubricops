@@ -3,10 +3,10 @@
 from collections.abc import Callable
 from uuid import uuid4
 
-from app.assessment import AssessmentPacket
+from app.assessment import AssessmentPacket, run_assessment_job
 from app.cloud import CasePublisher, PacketStore
 from app.domain import AssessmentCase, AuditEvent
-from app.repository import CaseRepository
+from app.repository import CaseRepository, CaseStateError
 
 
 class DispatchError(RuntimeError):
@@ -62,3 +62,56 @@ class CaseIntakeService:
             ],
         )
         return self.repository.get_case(case.case_id) or case
+
+
+class CaseWorkerService:
+    """Claims a queued case, runs bounded triage, and stores a safe event trace."""
+
+    def __init__(
+        self,
+        repository: CaseRepository,
+        packet_store: PacketStore,
+        triage_runner: Callable[[AssessmentPacket], str],
+    ) -> None:
+        self._repository = repository
+        self._packet_store = packet_store
+        self._triage_runner = triage_runner
+
+    def process(self, case_id: str) -> AssessmentCase:
+        case = self._repository.get_case(case_id)
+        if case is None:
+            raise CaseStateError(f"unknown case: {case_id}")
+        if not self._repository.claim_for_processing(case_id):
+            return case
+        self._repository.append_events(
+            case_id,
+            [
+                AuditEvent.create(
+                    case_id,
+                    "worker_claimed",
+                    "worker",
+                    "Cloud Run worker claimed the queued case",
+                )
+            ],
+        )
+        packet = self._packet_store.read_packet(case.packet_uri)
+        self._triage_runner(packet)
+        result = run_assessment_job(packet)
+        status = (
+            "AWAITING_TEACHER_REVIEW"
+            if result.status == "needs_teacher_review"
+            else "AWAITING_TEACHER_APPROVAL"
+        )
+        events = [
+            AuditEvent.create(case_id, "specialist_trace", event.actor, event.reason)
+            for event in result.events
+        ]
+        events.append(
+            AuditEvent.create(
+                case_id,
+                "vertex_adk_completed",
+                "assessment_triage",
+                "Vertex ADK specialist run completed",
+            )
+        )
+        return self._repository.complete_triage(case_id, status, result.next_action, events)
