@@ -215,6 +215,7 @@ AssessmentCase
   finalized: bool
   authorized_teacher_subject: immutable Google OIDC subject
   lease_expires_at: optional processing lease timestamp
+  processing_attempt_id: opaque token required for worker-owned writes
   created_at, updated_at
 
 AuditEvent
@@ -254,7 +255,7 @@ stateDiagram-v2
     [*] --> PUBLISH_PENDING: stored packet and intake event
     PUBLISH_PENDING --> QUEUED: confirmed Pub/Sub publish
     PUBLISH_PENDING --> PUBLISH_PENDING: unconfirmed publish; retry dispatch
-    QUEUED --> PROCESSING: worker transaction claim
+    QUEUED --> PROCESSING: worker transaction claim creates a unique attempt token
     PROCESSING --> QUEUED: transient read or Vertex failure
     PROCESSING --> PROCESSING: active lease returns a retryable response
     PROCESSING --> PROCESSING: expired lease is reclaimed by redelivery
@@ -392,7 +393,8 @@ receive authority to write grades, mutate database rows, or grant access.
 | Unconfirmed Pub/Sub publish | Case remains in `PUBLISH_PENDING` with a durable event and can be retried without creating another case. |
 | Active processing lease | The worker returns `500` so Pub/Sub redelivers instead of acknowledging concurrent work. |
 | Missing Vertex result | The worker returns `500`, records `worker_retry_scheduled`, releases the case to `QUEUED`, and allows redelivery. |
-| Worker crash after claim | A redelivery reclaims the case only after its 120-second lease expires. |
+| Worker crash after claim | A redelivery reclaims the case only after its 120-second lease expires. The new claim receives a distinct attempt token, and stale worker writes are rejected. |
+| Worker exceeds its claim | Cloud Run caps the worker request at 90 seconds, leaving a 30-second buffer before the 120-second lease can be reclaimed. |
 | Duplicate completed delivery | The worker makes no second Vertex call or specialist trace. |
 | Local demo restart | The in-memory demonstration adapter resets; deployed Firestore does not. |
 | Model uncertainty | The deterministic policy routes low confidence to teacher review. |
@@ -417,9 +419,10 @@ The production system should not fail open. Its failure policy should be:
 `scripts/provision-hackathon.sh` prepares the isolated
 `neuraconcept-rubricops-2026` project in `asia-south1`: required APIs, a
 uniform-access packet bucket, Firestore Native database, Pub/Sub topic, and
-three dedicated service identities. `scripts/deploy-hackathon.sh` source-builds
+four dedicated service identities. `scripts/deploy-hackathon.sh` source-builds
 two private Cloud Run services, then creates or updates an OIDC-authenticated
-Pub/Sub push subscription.
+Pub/Sub push subscription and a two-minute private Cloud Scheduler sweep for
+durable `PUBLISH_PENDING` cases.
 
 The API is first deployed privately, then its observed Cloud Run URL is set as
 `RUBRICOPS_API_AUDIENCE`. Teacher actions use that audience to verify their

@@ -5,7 +5,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.services import CaseInProgressError
-from app.worker_main import PubSubEnvelope, triage_task
+from app.worker_main import PubSubEnvelope, retry_dispatches_task, triage_task
 
 
 class RecordingWorker:
@@ -52,3 +52,13 @@ def test_pubsub_endpoint_keeps_an_active_case_eligible_for_redelivery():
 
     assert error.value.status_code == 500
     assert error.value.detail == "case is still processing"
+
+
+def test_dispatch_sweep_endpoint_reports_only_confirmed_case_ids():
+    class DispatchRetryService:
+        def retry_pending_dispatches(self) -> list[str]:
+            return ["case-pending-1", "case-pending-2"]
+
+    response = retry_dispatches_task(DispatchRetryService())
+
+    assert response == {"confirmed_case_ids": ["case-pending-1", "case-pending-2"]}

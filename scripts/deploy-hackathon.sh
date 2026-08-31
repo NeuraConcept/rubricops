@@ -27,11 +27,13 @@ fi
 PACKET_BUCKET="${PROJECT_ID}-rubricops-packets"
 TOPIC="rubricops-case-intake"
 SUBSCRIPTION="rubricops-worker-push"
+SCHEDULER_JOB="rubricops-dispatch-outbox"
 API_SERVICE="rubricops-api"
 WORKER_SERVICE="rubricops-worker"
 API_SA="rubricops-api@${PROJECT_ID}.iam.gserviceaccount.com"
 WORKER_SA="rubricops-worker@${PROJECT_ID}.iam.gserviceaccount.com"
 PUSH_SA="rubricops-pubsub-invoker@${PROJECT_ID}.iam.gserviceaccount.com"
+SCHEDULER_SA="rubricops-scheduler-invoker@${PROJECT_ID}.iam.gserviceaccount.com"
 ENV_VARS="GOOGLE_CLOUD_PROJECT=${PROJECT_ID},RUBRICOPS_PACKET_BUCKET=${PACKET_BUCKET},RUBRICOPS_TRIAGE_TOPIC=${TOPIC},RUBRICOPS_FIRESTORE_DATABASE=(default),GOOGLE_GENAI_USE_VERTEXAI=TRUE,GOOGLE_CLOUD_LOCATION=global,RUBRICOPS_MODEL_ID=gemini-3.7-flash"
 
 run() {
@@ -53,6 +55,7 @@ run gcloud run deploy "$API_SERVICE" \
   --min-instances=0 \
   --max-instances=2 \
   --memory=512Mi \
+  --timeout=90s \
   "--set-env-vars=${ENV_VARS}" \
   --quiet
 
@@ -76,6 +79,7 @@ run gcloud run deploy "$WORKER_SERVICE" \
   --min-instances=0 \
   --max-instances=2 \
   --memory=512Mi \
+  --timeout=90s \
   --command=uvicorn \
   --args=app.worker_main:app,--host,0.0.0.0,--port,8080 \
   "--set-env-vars=${ENV_VARS}" \
@@ -91,6 +95,12 @@ run gcloud run services add-iam-policy-binding "$WORKER_SERVICE" \
   "--project=${PROJECT_ID}" \
   "--region=${REGION}" \
   "--member=serviceAccount:${PUSH_SA}" \
+  --role=roles/run.invoker \
+  --quiet
+run gcloud run services add-iam-policy-binding "$WORKER_SERVICE" \
+  "--project=${PROJECT_ID}" \
+  "--region=${REGION}" \
+  "--member=serviceAccount:${SCHEDULER_SA}" \
   --role=roles/run.invoker \
   --quiet
 
@@ -131,6 +141,48 @@ configure_push_subscription() {
 
 configure_push_subscription
 
+configure_dispatch_scheduler() {
+  local retry_endpoint="${WORKER_URL}/tasks/retry-dispatches"
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    run gcloud scheduler jobs describe "$SCHEDULER_JOB" "--location=${REGION}" "--project=${PROJECT_ID}"
+    run gcloud scheduler jobs create http "$SCHEDULER_JOB" \
+      "--location=${REGION}" \
+      '--schedule=*/2 * * * *' \
+      --time-zone=Etc/UTC \
+      "--uri=${retry_endpoint}" \
+      --http-method=POST \
+      "--oidc-service-account-email=${SCHEDULER_SA}" \
+      "--oidc-token-audience=${WORKER_URL}" \
+      "--project=${PROJECT_ID}"
+    return
+  fi
+
+  if gcloud scheduler jobs describe "$SCHEDULER_JOB" "--location=${REGION}" "--project=${PROJECT_ID}" >/dev/null 2>&1; then
+    run gcloud scheduler jobs update http "$SCHEDULER_JOB" \
+      "--location=${REGION}" \
+      '--schedule=*/2 * * * *' \
+      --time-zone=Etc/UTC \
+      "--uri=${retry_endpoint}" \
+      --http-method=POST \
+      "--oidc-service-account-email=${SCHEDULER_SA}" \
+      "--oidc-token-audience=${WORKER_URL}" \
+      "--project=${PROJECT_ID}"
+  else
+    run gcloud scheduler jobs create http "$SCHEDULER_JOB" \
+      "--location=${REGION}" \
+      '--schedule=*/2 * * * *' \
+      --time-zone=Etc/UTC \
+      "--uri=${retry_endpoint}" \
+      --http-method=POST \
+      "--oidc-service-account-email=${SCHEDULER_SA}" \
+      "--oidc-token-audience=${WORKER_URL}" \
+      "--project=${PROJECT_ID}"
+  fi
+}
+
+configure_dispatch_scheduler
+
 echo "Private API: ${API_URL}"
 echo "Private worker: ${WORKER_URL}"
 echo "Authenticated Pub/Sub subscription: ${SUBSCRIPTION}"
+echo "Dispatch outbox scheduler: ${SCHEDULER_JOB}"

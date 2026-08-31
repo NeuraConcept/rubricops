@@ -9,10 +9,10 @@ from fastapi import Depends, FastAPI, HTTPException, Response
 from pydantic import BaseModel
 
 from app.adk_runtime import run_vertex_triage_sync
-from app.cloud import GoogleCloudStoragePacketStore
+from app.cloud import GoogleCloudStoragePacketStore, GooglePubSubCasePublisher
 from app.config import Settings
 from app.repository import CaseStateError, FirestoreCaseRepository
-from app.services import CaseInProgressError, CaseWorkerService
+from app.services import CaseInProgressError, CaseIntakeService, CaseWorkerService
 
 
 class PubSubMessage(BaseModel):
@@ -35,6 +35,17 @@ def get_worker_service() -> CaseWorkerService:
     )
 
 
+@lru_cache
+def get_dispatch_retry_service() -> CaseIntakeService:
+    settings = Settings.from_env()
+    repository = FirestoreCaseRepository(settings.project_id, settings.firestore_database)
+    return CaseIntakeService(
+        repository,
+        GoogleCloudStoragePacketStore(settings.packet_bucket),
+        GooglePubSubCasePublisher(settings.project_id, settings.triage_topic),
+    )
+
+
 def decode_case_id(envelope: PubSubEnvelope) -> str:
     try:
         payload = base64.b64decode(envelope.message.data.encode("ascii"), validate=True)
@@ -48,6 +59,14 @@ def decode_case_id(envelope: PubSubEnvelope) -> str:
 
 
 app = FastAPI(title="RubricOps worker", version="0.2.0")
+
+
+@app.post("/tasks/retry-dispatches")
+def retry_dispatches_task(
+    dispatcher: CaseIntakeService = Depends(get_dispatch_retry_service),
+) -> dict[str, list[str]]:
+    """Retries a bounded page of durable dispatch outbox entries."""
+    return {"confirmed_case_ids": dispatcher.retry_pending_dispatches()}
 
 
 @app.post("/tasks/triage", status_code=204)

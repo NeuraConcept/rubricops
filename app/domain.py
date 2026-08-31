@@ -19,6 +19,7 @@ class AssessmentCase:
     created_at: str
     updated_at: str
     lease_expires_at: str | None
+    processing_attempt_id: str | None
     authorized_teacher_subject: str
 
     @classmethod
@@ -38,6 +39,7 @@ class AssessmentCase:
             created_at=timestamp,
             updated_at=timestamp,
             lease_expires_at=None,
+            processing_attempt_id=None,
             authorized_teacher_subject=authorized_teacher_subject,
         )
 
@@ -58,6 +60,7 @@ class AssessmentCase:
             created_at=timestamp,
             updated_at=timestamp,
             lease_expires_at=None,
+            processing_attempt_id=None,
             authorized_teacher_subject=authorized_teacher_subject,
         )
 
@@ -75,6 +78,9 @@ class AssessmentCase:
             created_at=str(document["created_at"]),
             updated_at=str(document["updated_at"]),
             lease_expires_at=str(document["lease_expires_at"]) if document.get("lease_expires_at") else None,
+            processing_attempt_id=(
+                str(document["processing_attempt_id"]) if document.get("processing_attempt_id") else None
+            ),
             authorized_teacher_subject=str(document.get("authorized_teacher_subject", "synthetic-teacher")),
         )
 

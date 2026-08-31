@@ -131,6 +131,17 @@ def serialize_follow_up_task(task: FollowUpTask) -> dict[str, object]:
     return task.to_document()
 
 
+def require_assigned_case(
+    case_id: str,
+    repository: CaseRepository,
+    teacher: TeacherPrincipal,
+) -> AssessmentCase:
+    case = repository.get_case(case_id)
+    if case is None or case.authorized_teacher_subject != teacher.subject:
+        raise HTTPException(status_code=404, detail="case not found")
+    return case
+
+
 def demo_packet(scenario: str) -> AssessmentPacket:
     if scenario == "ambiguous":
         return AssessmentPacket(
@@ -187,7 +198,9 @@ def create_case(
 def retry_case_dispatch(
     case_id: str,
     runtime: CaseRuntime = Depends(get_cloud_runtime),
+    teacher: TeacherPrincipal = Depends(get_teacher_principal),
 ) -> dict[str, object]:
+    require_assigned_case(case_id, runtime.repository, teacher)
     if runtime.intake is None:
         raise HTTPException(status_code=503, detail="case intake is unavailable")
     try:
@@ -208,18 +221,22 @@ def create_synthetic_demo_case(scenario: str) -> dict[str, object]:
 
 
 @app.get("/api/cases/{case_id}")
-def get_case(case_id: str, runtime: CaseRuntime = Depends(get_cloud_runtime)) -> dict[str, object]:
-    case = runtime.repository.get_case(case_id)
-    if case is None:
-        raise HTTPException(status_code=404, detail="case not found")
+def get_case(
+    case_id: str,
+    runtime: CaseRuntime = Depends(get_cloud_runtime),
+    teacher: TeacherPrincipal = Depends(get_teacher_principal),
+) -> dict[str, object]:
+    case = require_assigned_case(case_id, runtime.repository, teacher)
     return serialize_case(case, runtime.repository)
 
 
 @app.get("/api/cases/{case_id}/timeline")
-def get_case_timeline(case_id: str, runtime: CaseRuntime = Depends(get_cloud_runtime)) -> dict[str, object]:
-    case = runtime.repository.get_case(case_id)
-    if case is None:
-        raise HTTPException(status_code=404, detail="case not found")
+def get_case_timeline(
+    case_id: str,
+    runtime: CaseRuntime = Depends(get_cloud_runtime),
+    teacher: TeacherPrincipal = Depends(get_teacher_principal),
+) -> dict[str, object]:
+    case = require_assigned_case(case_id, runtime.repository, teacher)
     return serialize_case(case, runtime.repository)
 
 
@@ -231,6 +248,7 @@ def record_teacher_decision(
     teacher: TeacherPrincipal = Depends(get_teacher_principal),
 ) -> dict[str, object]:
     try:
+        require_assigned_case(case_id, runtime.repository, teacher)
         case, task = runtime.teacher_decisions.decide(
             case_id,
             request.decision,

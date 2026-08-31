@@ -56,9 +56,12 @@ the older ephemeral workflow cannot be confused with the durable case flow.
 
 If a Pub/Sub publish cannot be confirmed, the case remains
 `PUBLISH_PENDING`, records `dispatch_unconfirmed`, and can be retried through
-`POST /api/cases/{case_id}/dispatch`. The worker handles duplicate delivery,
-releases transient failures to `QUEUED`, and reclaims only an expired
-processing lease.
+`POST /api/cases/{case_id}/dispatch`. A private Cloud Scheduler job also calls
+the worker's bounded dispatch sweep every two minutes. The worker handles
+duplicate delivery, releases transient failures to `QUEUED`, and reclaims only
+an expired processing lease. Each claim receives a unique attempt token, so a
+late worker cannot write after its lease has been reclaimed. The deployment
+caps Cloud Run requests at 90 seconds, below the 120-second processing lease.
 
 ## Prepare the private Cloud Run workflow
 
@@ -74,7 +77,8 @@ scripts/deploy-hackathon.sh neuraconcept-rubricops-2026 asia-south1 --dry-run
 After reviewing the dry run, remove `--dry-run` to provision and deploy. The
 scripts create two private Cloud Run services, a regional Firestore database,
 a uniform-access packet bucket, a Pub/Sub topic and authenticated push
-subscription, and three dedicated least-privilege service identities.
+subscription, a Cloud Scheduler dispatch sweep, and four dedicated
+least-privilege service identities.
 
 Both services receive only the configuration below:
 

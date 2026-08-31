@@ -6,7 +6,7 @@ from uuid import uuid4
 from app.assessment import AssessmentPacket, run_assessment_job
 from app.cloud import CasePublisher, PacketStore
 from app.domain import AssessmentCase, AuditEvent, FollowUpTask, TeacherDecision
-from app.repository import CaseRepository, CaseStateError
+from app.repository import CaseLeaseLostError, CaseRepository, CaseStateError
 
 
 class DispatchError(RuntimeError):
@@ -84,6 +84,16 @@ class CaseIntakeService:
             raise DispatchError(case_id) from error
         return self.repository.confirm_dispatch(case_id, message_id)
 
+    def retry_pending_dispatches(self, limit: int = 50) -> list[str]:
+        confirmed_case_ids: list[str] = []
+        for case in self.repository.list_pending_dispatches(limit):
+            try:
+                self.retry_dispatch(case.case_id)
+            except DispatchError:
+                continue
+            confirmed_case_ids.append(case.case_id)
+        return confirmed_case_ids
+
 
 class CaseWorkerService:
     """Claims a queued case, runs bounded triage, and stores a safe event trace."""
@@ -102,7 +112,8 @@ class CaseWorkerService:
         case = self._repository.get_case(case_id)
         if case is None:
             raise CaseStateError(f"unknown case: {case_id}")
-        if not self._repository.claim_for_processing(case_id):
+        processing_attempt_id = self._repository.claim_for_processing(case_id)
+        if processing_attempt_id is None:
             current_case = self._repository.get_case(case_id)
             if current_case is not None and current_case.status == "PROCESSING":
                 raise CaseInProgressError(f"case {case_id} is actively leased for processing")
@@ -117,12 +128,18 @@ class CaseWorkerService:
                     "Cloud Run worker claimed the queued case",
                 )
             ],
+            processing_attempt_id=processing_attempt_id,
         )
         try:
             packet = self._packet_store.read_packet(case.packet_uri)
             self._triage_runner(packet)
         except Exception:
-            self._repository.release_for_retry(case_id)
+            try:
+                self._repository.release_for_retry(case_id, processing_attempt_id)
+            except CaseLeaseLostError:
+                current_case = self._repository.get_case(case_id)
+                if current_case is not None:
+                    return current_case
             raise
         result = run_assessment_job(packet)
         status = (
@@ -143,7 +160,19 @@ class CaseWorkerService:
                 "Vertex ADK specialist run completed",
             )
         )
-        return self._repository.complete_triage(case_id, status, result.next_action, events)
+        try:
+            return self._repository.complete_triage(
+                case_id,
+                processing_attempt_id,
+                status,
+                result.next_action,
+                events,
+            )
+        except CaseLeaseLostError:
+            current_case = self._repository.get_case(case_id)
+            if current_case is not None:
+                return current_case
+            raise
 
 
 class TeacherDecisionService:

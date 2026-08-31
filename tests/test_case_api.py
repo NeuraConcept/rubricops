@@ -1,5 +1,6 @@
 import app.main as main_module
 import pytest
+from fastapi import HTTPException
 from pydantic import ValidationError
 
 from app.assessment import AssessmentPacket
@@ -9,8 +10,11 @@ from app.main import (
     CaseRequest,
     CaseRuntime,
     TeacherDecisionRequest,
+    create_case,
     create_demo_case,
     get_demo_runtime,
+    get_case,
+    get_case_timeline,
     record_teacher_decision,
     retry_case_dispatch,
 )
@@ -21,8 +25,9 @@ from app.services import CaseIntakeService, TeacherDecisionService
 def test_teacher_decision_endpoint_returns_the_created_next_task():
     repository = InMemoryCaseRepository()
     repository.create_case(AssessmentCase.new("case-7", "gs://demo-packets/cases/case-7/input.json"))
-    assert repository.claim_for_processing("case-7") is True
-    repository.complete_triage("case-7", "AWAITING_TEACHER_REVIEW", "review_extraction", [])
+    processing_attempt_id = repository.claim_for_processing("case-7")
+    assert processing_attempt_id
+    repository.complete_triage("case-7", processing_attempt_id, "AWAITING_TEACHER_REVIEW", "review_extraction", [])
     runtime = CaseRuntime(repository=repository, teacher_decisions=TeacherDecisionService(repository))
 
     response = record_teacher_decision(
@@ -67,11 +72,73 @@ def test_dispatch_retry_endpoint_confirms_the_existing_pending_case():
     intake = CaseIntakeService(repository, object(), Publisher())
     runtime = CaseRuntime(repository=repository, intake=intake, teacher_decisions=TeacherDecisionService(repository))
 
-    response = retry_case_dispatch("case-pending", runtime)
+    response = retry_case_dispatch(
+        "case-pending",
+        runtime,
+        TeacherPrincipal(subject="synthetic-teacher", email="teacher@example.edu"),
+    )
 
     assert response["status"] == "QUEUED"
     assert response["next_action"] == "triage_packet"
     assert [event["event_type"] for event in response["events"]][-1] == "job_dispatched"
+
+
+def test_cloud_case_routes_hide_an_assigned_case_from_a_different_verified_principal():
+    """Catches case reads or retry-dispatches that bypass the assigned teacher identity."""
+
+    class Publisher:
+        def publish(self, case_id: str) -> str:
+            raise AssertionError("an unassigned principal must not dispatch this case")
+
+    repository = InMemoryCaseRepository()
+    repository.create_case(
+        AssessmentCase.pending_dispatch(
+            "case-private",
+            "gs://synthetic/case-private/input.json",
+            authorized_teacher_subject="assigned-subject",
+        )
+    )
+    runtime = CaseRuntime(
+        repository=repository,
+        intake=CaseIntakeService(repository, object(), Publisher()),
+        teacher_decisions=TeacherDecisionService(repository),
+    )
+    different_principal = TeacherPrincipal(subject="different-subject", email="different@example.edu")
+
+    for route in (
+        lambda: get_case("case-private", runtime, different_principal),
+        lambda: get_case_timeline("case-private", runtime, different_principal),
+        lambda: retry_case_dispatch("case-private", runtime, different_principal),
+    ):
+        with pytest.raises(HTTPException) as error:
+            route()
+        assert error.value.status_code == 404
+
+
+def test_cloud_case_is_assigned_to_the_verified_intake_principal():
+    class PacketStore:
+        def write_packet(self, case_id: str, packet: AssessmentPacket) -> str:
+            return f"gs://synthetic/cases/{case_id}/input.json"
+
+        def read_packet(self, packet_uri: str) -> AssessmentPacket:
+            raise AssertionError("intake does not read a packet")
+
+    class Publisher:
+        def publish(self, case_id: str) -> str:
+            return "message-intake"
+
+    repository = InMemoryCaseRepository()
+    runtime = CaseRuntime(
+        repository=repository,
+        intake=CaseIntakeService(repository, PacketStore(), Publisher(), case_id_factory=lambda: "case-owned"),
+        teacher_decisions=TeacherDecisionService(repository),
+    )
+    principal = TeacherPrincipal(subject="verified-subject", email="teacher@example.edu")
+
+    response = create_case(CaseRequest(fixture_id="ambiguous"), runtime, principal)
+
+    assert response["status"] == "QUEUED"
+    assert repository.get_case("case-owned").authorized_teacher_subject == "verified-subject"
 
 
 def test_cloud_runtime_composes_case_intake_and_teacher_decisions(monkeypatch):

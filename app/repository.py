@@ -4,6 +4,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from threading import Lock
 from typing import Any, Callable, Protocol
+from uuid import uuid4
 
 from app.domain import AssessmentCase, AuditEvent, FollowUpTask, TeacherDecision, utc_now
 
@@ -12,22 +13,35 @@ class CaseStateError(ValueError):
     """Raised when an operation does not match the current case state."""
 
 
+class CaseLeaseLostError(CaseStateError):
+    """Raised when a worker tries to write after another delivery reclaimed its lease."""
+
+
 class CaseRepository(Protocol):
     def create_case(self, case: AssessmentCase) -> AssessmentCase: ...
 
     def get_case(self, case_id: str) -> AssessmentCase | None: ...
 
-    def append_events(self, case_id: str, events: list[AuditEvent]) -> AssessmentCase: ...
+    def list_pending_dispatches(self, limit: int = 50) -> list[AssessmentCase]: ...
+
+    def append_events(
+        self,
+        case_id: str,
+        events: list[AuditEvent],
+        *,
+        processing_attempt_id: str | None = None,
+    ) -> AssessmentCase: ...
 
     def confirm_dispatch(self, case_id: str, message_id: str) -> AssessmentCase: ...
 
-    def claim_for_processing(self, case_id: str) -> bool: ...
+    def claim_for_processing(self, case_id: str) -> str | None: ...
 
-    def release_for_retry(self, case_id: str) -> AssessmentCase: ...
+    def release_for_retry(self, case_id: str, processing_attempt_id: str) -> AssessmentCase: ...
 
     def complete_triage(
         self,
         case_id: str,
+        processing_attempt_id: str,
         status: str,
         next_action: str,
         events: list[AuditEvent],
@@ -70,9 +84,22 @@ class InMemoryCaseRepository:
         with self._lock:
             return self._cases.get(case_id)
 
-    def append_events(self, case_id: str, events: list[AuditEvent]) -> AssessmentCase:
+    def list_pending_dispatches(self, limit: int = 50) -> list[AssessmentCase]:
+        with self._lock:
+            pending = [case for case in self._cases.values() if case.status == "PUBLISH_PENDING"]
+            return sorted(pending, key=lambda case: (case.created_at, case.case_id))[:limit]
+
+    def append_events(
+        self,
+        case_id: str,
+        events: list[AuditEvent],
+        *,
+        processing_attempt_id: str | None = None,
+    ) -> AssessmentCase:
         with self._lock:
             case = self._require_case(case_id)
+            if case.status == "PROCESSING":
+                self._require_active_processing_lease(case, processing_attempt_id)
             self._events[case_id].extend(events)
             return self._replace_case(case)
 
@@ -91,13 +118,13 @@ class InMemoryCaseRepository:
             )
             return self._replace_case(case, status="QUEUED", next_action="triage_packet", lease_expires_at=None)
 
-    def claim_for_processing(self, case_id: str) -> bool:
+    def claim_for_processing(self, case_id: str) -> str | None:
         with self._lock:
             case = self._require_case(case_id)
             now = self._clock()
             has_expired_lease = case.status == "PROCESSING" and _lease_has_expired(case, now)
             if case.status not in {"PUBLISH_PENDING", "QUEUED"} and not has_expired_lease:
-                return False
+                return None
             if has_expired_lease:
                 self._events[case_id].append(
                     AuditEvent.create(
@@ -107,20 +134,21 @@ class InMemoryCaseRepository:
                         "An expired worker lease was reclaimed for Pub/Sub redelivery",
                     )
                 )
+            processing_attempt_id = str(uuid4())
             self._replace_case(
                 case,
                 status="PROCESSING",
                 next_action="triage_packet",
                 lease_expires_at=_lease_expiry(now, self._LEASE_SECONDS),
+                processing_attempt_id=processing_attempt_id,
                 updated_at=now,
             )
-            return True
+            return processing_attempt_id
 
-    def release_for_retry(self, case_id: str) -> AssessmentCase:
+    def release_for_retry(self, case_id: str, processing_attempt_id: str) -> AssessmentCase:
         with self._lock:
             case = self._require_case(case_id)
-            if case.status != "PROCESSING":
-                raise CaseStateError(f"case {case_id} cannot retry from {case.status}")
+            self._require_active_processing_lease(case, processing_attempt_id)
             self._events[case_id].append(
                 AuditEvent.create(
                     case_id,
@@ -129,21 +157,33 @@ class InMemoryCaseRepository:
                     "Triage did not complete; released the case for Pub/Sub redelivery",
                 )
             )
-            return self._replace_case(case, status="QUEUED", next_action="triage_packet", lease_expires_at=None)
+            return self._replace_case(
+                case,
+                status="QUEUED",
+                next_action="triage_packet",
+                lease_expires_at=None,
+                processing_attempt_id=None,
+            )
 
     def complete_triage(
         self,
         case_id: str,
+        processing_attempt_id: str,
         status: str,
         next_action: str,
         events: list[AuditEvent],
     ) -> AssessmentCase:
         with self._lock:
             case = self._require_case(case_id)
-            if case.status != "PROCESSING":
-                raise CaseStateError(f"case {case_id} is not processing")
+            self._require_active_processing_lease(case, processing_attempt_id)
             self._events[case_id].extend(events)
-            return self._replace_case(case, status=status, next_action=next_action, lease_expires_at=None)
+            return self._replace_case(
+                case,
+                status=status,
+                next_action=next_action,
+                lease_expires_at=None,
+                processing_attempt_id=None,
+            )
 
     def mark_dispatch_failed(self, case_id: str) -> AssessmentCase:
         with self._lock:
@@ -201,6 +241,13 @@ class InMemoryCaseRepository:
             raise CaseStateError(f"unknown case: {case_id}")
         return case
 
+    @staticmethod
+    def _require_active_processing_lease(case: AssessmentCase, processing_attempt_id: str | None) -> None:
+        if case.status != "PROCESSING":
+            raise CaseStateError(f"case {case.case_id} is not processing")
+        if not processing_attempt_id or case.processing_attempt_id != processing_attempt_id:
+            raise CaseLeaseLostError(f"processing lease no longer belongs to this worker for case {case.case_id}")
+
     def _replace_case(self, case: AssessmentCase, **changes: object) -> AssessmentCase:
         changes.setdefault("updated_at", self._clock())
         updated = replace(case, finalized=False, **changes)
@@ -226,11 +273,30 @@ class FirestoreCaseRepository:
         snapshot = self._case_ref(case_id).get()
         return AssessmentCase.from_document(snapshot.to_dict()) if snapshot.exists else None
 
-    def append_events(self, case_id: str, events: list[AuditEvent]) -> AssessmentCase:
+    def list_pending_dispatches(self, limit: int = 50) -> list[AssessmentCase]:
+        from google.cloud.firestore_v1.base_query import FieldFilter
+
+        snapshots = (
+            self._client.collection("cases")
+            .where(filter=FieldFilter("status", "==", "PUBLISH_PENDING"))
+            .order_by("created_at")
+            .limit(limit)
+            .stream()
+        )
+        return [AssessmentCase.from_document(snapshot.to_dict()) for snapshot in snapshots]
+
+    def append_events(
+        self,
+        case_id: str,
+        events: list[AuditEvent],
+        *,
+        processing_attempt_id: str | None = None,
+    ) -> AssessmentCase:
         return self._transition(
             case_id,
             {"PUBLISH_PENDING", "QUEUED", "PROCESSING", "AWAITING_TEACHER_REVIEW", "AWAITING_TEACHER_APPROVAL"},
             events=events,
+            processing_attempt_id=processing_attempt_id,
         )
 
     def confirm_dispatch(self, case_id: str, message_id: str) -> AssessmentCase:
@@ -248,17 +314,18 @@ class FirestoreCaseRepository:
             events=[event],
         )
 
-    def claim_for_processing(self, case_id: str) -> bool:
+    def claim_for_processing(self, case_id: str) -> str | None:
         reference = self._case_ref(case_id)
         transaction = self._client.transaction()
         snapshot = reference.get(transaction=transaction)
         if not snapshot.exists:
-            return False
+            return None
         current = AssessmentCase.from_document(snapshot.to_dict())
         now = utc_now()
         has_expired_lease = current.status == "PROCESSING" and _lease_has_expired(current, now)
         if current.status not in {"PUBLISH_PENDING", "QUEUED"} and not has_expired_lease:
-            return False
+            return None
+        processing_attempt_id = str(uuid4())
         updated = replace(
             current,
             status="PROCESSING",
@@ -266,6 +333,7 @@ class FirestoreCaseRepository:
             finalized=False,
             updated_at=now,
             lease_expires_at=_lease_expiry(now, 120),
+            processing_attempt_id=processing_attempt_id,
         )
         transaction.set(reference, updated.to_document())
         if has_expired_lease:
@@ -277,9 +345,9 @@ class FirestoreCaseRepository:
             )
             transaction.set(reference.collection("events").document(event.event_id), event.to_document())
         transaction.commit()
-        return True
+        return processing_attempt_id
 
-    def release_for_retry(self, case_id: str) -> AssessmentCase:
+    def release_for_retry(self, case_id: str, processing_attempt_id: str) -> AssessmentCase:
         event = AuditEvent.create(
             case_id,
             "worker_retry_scheduled",
@@ -292,11 +360,13 @@ class FirestoreCaseRepository:
             status="QUEUED",
             next_action="triage_packet",
             events=[event],
+            processing_attempt_id=processing_attempt_id,
         )
 
     def complete_triage(
         self,
         case_id: str,
+        processing_attempt_id: str,
         status: str,
         next_action: str,
         events: list[AuditEvent],
@@ -307,6 +377,7 @@ class FirestoreCaseRepository:
             status=status,
             next_action=next_action,
             events=events,
+            processing_attempt_id=processing_attempt_id,
         )
 
     def mark_dispatch_failed(self, case_id: str) -> AssessmentCase:
@@ -379,6 +450,7 @@ class FirestoreCaseRepository:
         next_action: str | None = None,
         events: list[AuditEvent] | None = None,
         task: FollowUpTask | None = None,
+        processing_attempt_id: str | None = None,
     ) -> AssessmentCase:
         reference = self._case_ref(case_id)
         transaction = self._client.transaction()
@@ -388,10 +460,13 @@ class FirestoreCaseRepository:
         current = AssessmentCase.from_document(snapshot.to_dict())
         if current.status not in allowed_statuses:
             raise CaseStateError(f"case {case_id} cannot transition from {current.status}")
+        if current.status == "PROCESSING":
+            InMemoryCaseRepository._require_active_processing_lease(current, processing_attempt_id)
         now = utc_now()
+        resolved_status = status or current.status
         updated = replace(
             current,
-            status=status or current.status,
+            status=resolved_status,
             next_action=next_action or current.next_action,
             finalized=False,
             updated_at=now,
@@ -402,6 +477,7 @@ class FirestoreCaseRepository:
                 if status is not None
                 else current.lease_expires_at
             ),
+            processing_attempt_id=current.processing_attempt_id if resolved_status == "PROCESSING" else None,
         )
         transaction.set(reference, updated.to_document())
         for event in events or []:

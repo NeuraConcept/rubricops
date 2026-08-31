@@ -123,6 +123,21 @@ def test_retry_dispatch_confirms_a_pending_outbox_case_without_creating_another_
     ]
 
 
+def test_dispatch_retry_sweep_publishes_each_pending_outbox_case_once():
+    repository = InMemoryCaseRepository()
+    repository.create_case(AssessmentCase.pending_dispatch("case-outbox-1", "gs://synthetic/case-outbox-1/input.json"))
+    repository.create_case(AssessmentCase.pending_dispatch("case-outbox-2", "gs://synthetic/case-outbox-2/input.json"))
+    publisher = FakeCasePublisher()
+    service = CaseIntakeService(repository, FakePacketStore(), publisher)
+
+    confirmed_case_ids = service.retry_pending_dispatches()
+
+    assert confirmed_case_ids == ["case-outbox-1", "case-outbox-2"]
+    assert publisher.case_ids == ["case-outbox-1", "case-outbox-2"]
+    assert repository.get_case("case-outbox-1").status == "QUEUED"
+    assert repository.get_case("case-outbox-2").status == "QUEUED"
+
+
 def test_worker_completes_ambiguous_case_with_safe_escalation():
     repository = InMemoryCaseRepository()
     packets = FakePacketStore()
@@ -166,7 +181,7 @@ def test_worker_rejects_a_second_delivery_while_the_case_is_actively_leased():
     packets = FakePacketStore()
     packet_uri = packets.write_packet("case-lease", ambiguous_packet())
     repository.create_case(AssessmentCase.new("case-lease", packet_uri))
-    assert repository.claim_for_processing("case-lease") is True
+    assert repository.claim_for_processing("case-lease")
     service = CaseWorkerService(repository, packets, triage_runner=lambda _: "triage complete")
 
     with pytest.raises(Exception) as active_lease_error:
@@ -182,7 +197,7 @@ def test_worker_reclaims_a_case_after_its_processing_lease_expires():
     packets = FakePacketStore()
     packet_uri = packets.write_packet("case-expired-lease", ambiguous_packet())
     repository.create_case(AssessmentCase.new("case-expired-lease", packet_uri))
-    assert repository.claim_for_processing("case-expired-lease") is True
+    assert repository.claim_for_processing("case-expired-lease")
     service = CaseWorkerService(repository, packets, triage_runner=lambda _: "triage complete")
 
     observed_time = "2026-08-31T00:02:01Z"
@@ -229,8 +244,15 @@ def test_worker_requeues_a_case_when_vertex_triage_has_a_transient_failure():
 def test_reextraction_decision_creates_a_durable_follow_up_task():
     repository = InMemoryCaseRepository()
     repository.create_case(AssessmentCase.new("case-5", "gs://demo-packets/cases/case-5/input.json"))
-    assert repository.claim_for_processing("case-5") is True
-    repository.complete_triage("case-5", "AWAITING_TEACHER_REVIEW", "review_extraction", [])
+    processing_attempt_id = repository.claim_for_processing("case-5")
+    assert processing_attempt_id
+    repository.complete_triage(
+        "case-5",
+        processing_attempt_id,
+        "AWAITING_TEACHER_REVIEW",
+        "review_extraction",
+        [],
+    )
 
     case, task = TeacherDecisionService(repository).decide(
         "case-5",
@@ -255,8 +277,15 @@ def test_reextraction_decision_creates_a_durable_follow_up_task():
 def test_evidence_approval_creates_a_rubric_review_task():
     repository = InMemoryCaseRepository()
     repository.create_case(AssessmentCase.new("case-6", "gs://demo-packets/cases/case-6/input.json"))
-    assert repository.claim_for_processing("case-6") is True
-    repository.complete_triage("case-6", "AWAITING_TEACHER_APPROVAL", "approve_or_correct", [])
+    processing_attempt_id = repository.claim_for_processing("case-6")
+    assert processing_attempt_id
+    repository.complete_triage(
+        "case-6",
+        processing_attempt_id,
+        "AWAITING_TEACHER_APPROVAL",
+        "approve_or_correct",
+        [],
+    )
 
     case, task = TeacherDecisionService(repository).decide(
         "case-6",
@@ -272,8 +301,15 @@ def test_evidence_approval_creates_a_rubric_review_task():
 def test_teacher_cannot_decide_a_case_assigned_to_a_different_principal():
     repository = InMemoryCaseRepository()
     repository.create_case(AssessmentCase.new("case-private", "gs://synthetic/case-private/input.json"))
-    assert repository.claim_for_processing("case-private") is True
-    repository.complete_triage("case-private", "AWAITING_TEACHER_REVIEW", "review_extraction", [])
+    processing_attempt_id = repository.claim_for_processing("case-private")
+    assert processing_attempt_id
+    repository.complete_triage(
+        "case-private",
+        processing_attempt_id,
+        "AWAITING_TEACHER_REVIEW",
+        "review_extraction",
+        [],
+    )
 
     with pytest.raises(TeacherAuthorizationError, match="not authorized"):
         TeacherDecisionService(repository).decide(

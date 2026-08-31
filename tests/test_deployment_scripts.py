@@ -27,6 +27,7 @@ def test_provision_dry_run_lists_durable_resources_and_least_privilege_grants():
         "pubsub.googleapis.com",
         "storage.googleapis.com",
         "aiplatform.googleapis.com",
+        "cloudscheduler.googleapis.com",
     ):
         assert service in output
     for role in (
@@ -58,6 +59,9 @@ def test_deploy_dry_run_creates_two_private_services_and_an_authenticated_push_s
     assert "rubricops-worker" in output
     assert "--no-allow-unauthenticated" in output
     assert "rubricops-worker-push" in output
+    assert "rubricops-dispatch-outbox" in output
+    assert "cloud scheduler jobs create http" in output
+    assert "/tasks/retry-dispatches" in output
     assert "--push-auth-service-account" in output
     assert "--push-auth-token-audience" in output
     assert "RUBRICOPS_API_AUDIENCE" in output

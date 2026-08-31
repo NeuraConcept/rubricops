@@ -29,6 +29,7 @@ TOPIC="rubricops-case-intake"
 API_SA="rubricops-api@${PROJECT_ID}.iam.gserviceaccount.com"
 WORKER_SA="rubricops-worker@${PROJECT_ID}.iam.gserviceaccount.com"
 PUSH_SA="rubricops-pubsub-invoker@${PROJECT_ID}.iam.gserviceaccount.com"
+SCHEDULER_SA="rubricops-scheduler-invoker@${PROJECT_ID}.iam.gserviceaccount.com"
 
 run() {
   if [[ "$DRY_RUN" -eq 1 ]]; then
@@ -88,6 +89,7 @@ run gcloud services enable \
   pubsub.googleapis.com \
   firestore.googleapis.com \
   aiplatform.googleapis.com \
+  cloudscheduler.googleapis.com \
   "--project=${PROJECT_ID}" \
   --quiet
 
@@ -121,6 +123,7 @@ fi
 ensure_service_account "rubricops-api" "$API_SA" "RubricOps intake API"
 ensure_service_account "rubricops-worker" "$WORKER_SA" "RubricOps triage worker"
 ensure_service_account "rubricops-pubsub-invoker" "$PUSH_SA" "RubricOps Pub/Sub push invoker"
+ensure_service_account "rubricops-scheduler-invoker" "$SCHEDULER_SA" "RubricOps dispatch outbox scheduler"
 
 grant_bucket_role "$API_SA" "roles/storage.objectCreator"
 grant_topic_role "$API_SA" "roles/pubsub.publisher"
@@ -137,6 +140,12 @@ fi
 PUBSUB_SERVICE_AGENT="service-${PROJECT_NUMBER}@gcp-sa-pubsub.iam.gserviceaccount.com"
 run gcloud iam service-accounts add-iam-policy-binding "$PUSH_SA" \
   "--member=serviceAccount:${PUBSUB_SERVICE_AGENT}" \
+  --role=roles/iam.serviceAccountTokenCreator \
+  "--project=${PROJECT_ID}" \
+  --quiet
+SCHEDULER_SERVICE_AGENT="service-${PROJECT_NUMBER}@gcp-sa-cloudscheduler.iam.gserviceaccount.com"
+run gcloud iam service-accounts add-iam-policy-binding "$SCHEDULER_SA" \
+  "--member=serviceAccount:${SCHEDULER_SERVICE_AGENT}" \
   --role=roles/iam.serviceAccountTokenCreator \
   "--project=${PROJECT_ID}" \
   --quiet
